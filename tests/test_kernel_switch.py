@@ -44,6 +44,7 @@ def world(tmp_path, monkeypatch, no_tools):
     setup_bin.write_text("")
     monkeypatch.setattr(ru, "KERNEL_SETUP", str(setup_bin))
     monkeypatch.setattr(ru, "KERNEL_SWITCH_TRIES", str(tmp_path / "lib" / "kernel-switch-tries"))
+    monkeypatch.setattr(ru, "plymouth_running", lambda: False)
     shown = []
     monkeypatch.setattr(ru, "show_on_console", lambda text: shown.append(text))
     keys = {"pressed": True, "waited": []}
@@ -74,6 +75,50 @@ def test_secure_boot_shows_the_code_then_restarts(world, monkeypatch):
     assert ("quit",) in world["tools"]["plymouth"]
     assert world["tools"]["power"] == ["restart"]
     assert tries(world) == 1
+
+
+@pytest.mark.parametrize("pressed", [True, False])
+def test_plymouth_shows_the_code_and_watches_for_a_key(world, monkeypatch, pressed):
+    monkeypatch.setattr(ru, "plymouth_running", lambda: True)
+    setup = Setup()
+    message = f"--text=raye:kernel-code:042137:{ru.KERNEL_KEY_WAIT // 60}"
+
+    def run(cmd, timeout):
+        if cmd == ["plymouth", "watch-keystroke"]:
+            assert world["tools"]["plymouth"] == [("display-message", message)]
+            assert timeout == ru.KERNEL_KEY_WAIT
+            setup.calls.append(cmd)
+            return (0 if pressed else 124), "", ""
+        return setup.run(cmd, timeout)
+
+    monkeypatch.setattr(ru, "run", run)
+    assert ru.kernel_switch() == ("code" if pressed else "left")
+    assert ["plymouth", "watch-keystroke"] in setup.calls
+    assert (["mokutil", "--revoke-import"] in setup.calls) == (not pressed)
+    assert world["tools"]["power"] == (["restart"] if pressed else [])
+    assert ("quit",) not in world["tools"]["plymouth"]
+    if not pressed:
+        assert world["tools"]["plymouth"][-2:] == [
+            ("hide-message", message), ("display-message", "--text=raye:clear"),
+        ]
+    assert world["shown"] == []
+    assert world["keys"]["waited"] == []
+
+
+@pytest.mark.parametrize(("due", "result"), [("yes", "installed"), ("restart", "trial")])
+def test_plymouth_shows_installed_before_restart(world, monkeypatch, due, result):
+    monkeypatch.setattr(ru, "plymouth_running", lambda: True)
+    monkeypatch.setattr(ru, "run", Setup(due=due, code="").run)
+
+    def restart(action):
+        assert action == "restart"
+        assert world["tools"]["plymouth"] == [
+            ("display-message", "--text=raye:kernel-installed"),
+        ]
+
+    monkeypatch.setattr(ru, "power", restart)
+    assert ru.kernel_switch() == result
+    assert world["shown"] == []
 
 
 def test_french(world, monkeypatch):

@@ -1449,10 +1449,18 @@ def _count_kernel_switch_try(n):
         pass
 
 
+def show_kernel_installed():
+    if plymouth_running():
+        plymouth("display-message", "--text=raye:kernel-installed")
+    else:
+        plymouth("quit")
+        show_on_console(KERNEL_WORDS[system_language()]["installed"])
+
+
 def kernel_switch():
     """At start-up, before the sign-in screen: switch this PC to the Raye
     kernel when raye-kernel-setup says it is due. With Secure Boot on, the
-    key is queued and the console shows the code for the blue screen of the
+    key is queued and the boot screen shows the code for the blue screen of the
     restart; a key restarts, no key withdraws the request and the start goes
     on (never a loop of restarts nobody sees). Without Secure Boot the kernel
     goes in at once and the PC restarts into its trial boot. Returns what
@@ -1464,8 +1472,7 @@ def kernel_switch():
     if rc == 2 and out.strip() == "restart":
         # the kernel went in on this start (after the blue screen): its
         # trial boot is the next one, restart into it now
-        plymouth("quit")
-        show_on_console(KERNEL_WORDS[system_language()]["installed"])
+        show_kernel_installed()
         power("restart")
         return "trial"
     if rc != 0 or out.strip() != "yes":
@@ -1483,19 +1490,30 @@ def kernel_switch():
     if rc != 0:
         log(f"raye-update: the switch to the Raye kernel did not start: {(out + err)[-300:]}")
         return "failed"
-    words = KERNEL_WORDS[system_language()]
     code = out.strip()
-    plymouth("quit")
     if re.fullmatch(r"[0-9]{6}", code):
-        show_on_console(words["code"].format(code=" ".join(code), minutes=KERNEL_KEY_WAIT // 60))
-        if wait_for_key(KERNEL_KEY_WAIT):
+        minutes = KERNEL_KEY_WAIT // 60
+        splash = plymouth_running()
+        if splash:
+            message = f"--text=raye:kernel-code:{code}:{minutes}"
+            plymouth("display-message", message)
+            pressed = run(["plymouth", "watch-keystroke"], timeout=KERNEL_KEY_WAIT)[0] == 0
+        else:
+            plymouth("quit")
+            words = KERNEL_WORDS[system_language()]
+            show_on_console(words["code"].format(code=" ".join(code), minutes=minutes))
+            pressed = wait_for_key(KERNEL_KEY_WAIT)
+        if pressed:
             power("restart")
             return "code"
         # nobody there: no blue screen at a restart nobody watches
         run(["mokutil", "--revoke-import"], timeout=60)
+        if splash:
+            plymouth("hide-message", message)
+            plymouth("display-message", "--text=raye:clear")
         log("raye-update: nobody pressed a key for the Raye key code, asked again next start")
         return "left"
-    show_on_console(words["installed"])
+    show_kernel_installed()
     power("restart")
     return "installed"
 
