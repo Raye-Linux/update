@@ -1,3 +1,10 @@
+raye-update (1.0.4) resolute; urgency=medium
+
+  * The Secure Boot code at start-up now shows on a Raye screen instead of
+    plain text.
+
+ -- techoraye <190692880+techoraye@users.noreply.github.com>  Thu, 03 Dec 2026 18:13:17 +0000
+
 raye-update (1.0.3) resolute; urgency=high
 
   * A desktop PC no longer waits "until your PC is plugged in": the battery
