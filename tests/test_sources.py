@@ -514,6 +514,7 @@ def test_a_check_that_could_not_read_everything_does_not_claim_it_did(monkeypatc
     """
     apt_answers(monkeypatch, fixture("apt-update-raye-unpublished.txt"),
                 update_rc=100, simulate="0 upgraded, 0 newly installed, 0 to remove.\n")
+    monkeypatch.setattr(ru, "save_run", lambda s: None)
     state = ru.check(ru.State(), now=1000.0)
     assert state.phase == "idle" and state.count == 0      # looks like freshness
     assert ru.checked_everything(state) is False           # and is not
@@ -523,6 +524,7 @@ def test_a_check_that_could_not_read_everything_does_not_claim_it_did(monkeypatc
 def test_a_clean_check_with_nothing_found_really_is_up_to_date(monkeypatch):
     apt_answers(monkeypatch, fixture("apt-update-clean.txt"),
                 simulate="0 upgraded, 0 newly installed, 0 to remove.\n")
+    monkeypatch.setattr(ru, "save_run", lambda s: None)
     state = ru.check(ru.State(), now=1000.0)
     assert state.phase == "idle" and state.count == 0
     assert ru.checked_everything(state) is True
@@ -535,6 +537,7 @@ def test_a_check_that_failed_outright_claims_nothing_either(monkeypatch):
     that failed). An empty broken list must not read as "all clear"."""
     apt_answers(monkeypatch, "E: Unable to correct problems, you have held broken packages.\n",
                 update_rc=100)
+    monkeypatch.setattr(ru, "save_run", lambda s: None)
     state = ru.check(ru.State(), now=1000.0)
     assert state.phase == "error" and state.brokenSources == []
     assert ru.checked_everything(state) is False
@@ -545,6 +548,7 @@ def test_the_updates_are_still_offered_while_one_archive_is_unreadable(monkeypat
     read as "hide the updates". The set stays whole and installable."""
     apt_answers(monkeypatch, fixture("apt-update-raye-unpublished.txt"),
                 update_rc=100, simulate=SIMULATION)
+    monkeypatch.setattr(ru, "save_run", lambda s: None)
     state = ru.check(ru.State(), now=1000.0)
     assert ru.checked_everything(state) is False
     assert state.count == 2 and state.lastCheck == 1000.0
