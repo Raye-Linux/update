@@ -2,7 +2,7 @@
 """Raye Insider: the update channel is one apt source that Raye Update owns.
 
 Stable is the archive's own suite (raye.sources) and no file of ours; every
-other channel adds one suite of the same archive, same mirrors, same key.
+other channel adds Insider suites from the same archive, mirrors, and key.
 """
 import os
 
@@ -47,21 +47,26 @@ def test_a_pc_with_no_file_of_ours_is_on_stable(insider):
     assert ru.current_channel() == "stable"
 
 
-def test_a_channel_adds_its_suite_with_the_archives_mirrors_and_key(insider):
-    assert ru.set_channel("beta") == "stable"
+@pytest.mark.parametrize(("channel", "suites"), [
+    ("dev", "resolute-dev resolute-beta resolute-public-beta"),
+    ("beta", "resolute-beta resolute-public-beta"),
+    ("public-beta", "resolute-public-beta"),
+])
+def test_a_channel_adds_its_suites_with_the_archives_mirrors_and_key(insider, channel, suites):
+    assert ru.set_channel(channel) == "stable"
     f = fields(insider)
-    assert f["suites"] == "resolute-beta"
+    assert f["suites"] == suites
     assert f["uris"] == "mirror+file:/etc/apt/mirrors/raye.list"
     assert f["signed-by"] == "/usr/share/keyrings/raye-archive-keyring.gpg"
     assert f["components"] == "main"
     assert oct(os.stat(insider).st_mode & 0o777) == "0o644"
-    assert ru.current_channel() == "beta"
+    assert ru.current_channel() == channel
 
 
-def test_changing_channel_replaces_the_suite_never_adds_a_second(insider):
+def test_changing_channel_replaces_the_suites_field(insider):
     ru.set_channel("public-beta")
     assert ru.set_channel("dev") == "public-beta"
-    assert fields(insider)["suites"] == "resolute-dev"
+    assert fields(insider)["suites"] == "resolute-dev resolute-beta resolute-public-beta"
     assert insider.read_text().count("Suites:") == 1
 
 
@@ -87,6 +92,39 @@ def test_a_file_someone_edited_by_hand_reads_as_the_suite_it_names(insider):
     assert ru.current_channel() == "public-beta"
     insider.write_text(SOURCE.replace("resolute", "somewhere-else"))
     assert ru.current_channel() == "unknown"
+
+
+@pytest.mark.parametrize("suites", [
+    "resolute-beta",
+    "resolute-beta resolute-public-beta",
+])
+def test_current_channel_reads_the_first_suite(insider, suites):
+    insider.write_text(SOURCE.replace("Suites: resolute", f"Suites: {suites}"))
+    assert ru.current_channel() == "beta"
+
+
+@pytest.mark.parametrize(("suite", "managed", "rewrite"), [
+    ("resolute-dev", True, True),
+    ("somewhere-else resolute-beta", True, False),
+    ("resolute-beta", False, False),
+])
+def test_check_only_rewrites_a_managed_source_with_a_known_channel(
+    insider, monkeypatch, suite, managed, rewrite
+):
+    header = ru.insider_source_text("dev").split("Types:", 1)[0] if managed else ""
+    before = header + SOURCE.replace("Suites: resolute", f"Suites: {suite}")
+    insider.write_text(before)
+
+    def list_updates(*args):
+        expected = (before.replace("Suites: resolute-dev\n",
+                                   "Suites: resolute-dev resolute-beta resolute-public-beta\n")
+                    if rewrite else before)
+        assert insider.read_text() == expected
+        return [], [], None
+
+    monkeypatch.setattr(ru, "save_run", lambda state: None)
+    monkeypatch.setattr(ru, "list_updates", list_updates)
+    ru.check(ru.State(), firmware=False)
 
 
 def test_no_channel_without_the_archive_source(insider, tmp_path, monkeypatch):

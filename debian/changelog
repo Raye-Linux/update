@@ -1,3 +1,10 @@
+raye-update (1.0.5) resolute; urgency=medium
+
+  * Raye Insider: Dev now also gets Beta and Public Beta updates, and Beta gets
+    Public Beta updates (each channel used to read only its own suite).
+
+ -- techoraye <190692880+techoraye@users.noreply.github.com>  Fri, 04 Dec 2026 12:48:54 +0000
+
 raye-update (1.0.4) resolute; urgency=medium
 
   * The Secure Boot code at start-up now shows on a Raye screen instead of

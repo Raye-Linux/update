@@ -926,14 +926,15 @@ def archive_notes(cfg, pinned=None, release=False):
 
 # Raye Insider: the update channel. Stable is the archive's own suite in
 # raye.sources, a conffile of raye-archive-keyring that this file never
-# writes; every other channel is ONE more suite of the same archive -- same
-# mirrors, same key -- in a file that only Raye Update writes. apt then takes
-# the newest version of each package from either suite, so leaving a channel
+# writes. Each Insider channel includes its own suite and all less experimental
+# Insider suites, using the same mirrors and key. apt then takes the newest
+# version of each package across those suites and Stable, so leaving a channel
 # never downgrades anything: what came from it stays until Stable catches up.
 INSIDER_SOURCE = "/etc/apt/sources.list.d/raye-insider.sources"
 CHANNELS = ("stable", "public-beta", "beta", "dev")
 CHANNEL_SUITES = {"public-beta": "resolute-public-beta",
                   "beta": "resolute-beta", "dev": "resolute-dev"}
+_INSIDER_HEADER = "# Raye Insider channel, written by Raye Update. Change it in\n"
 # a test tree may stand in for the mirrors (root only, never a setting):
 # https, or a local folder given by its absolute path
 _INSIDER_URI = re.compile(r"^(?:(?:mirror\+file|file):/[^\s]*|https://[^\s/]+(?:/[^\s]*)?)$")
@@ -948,17 +949,21 @@ def current_channel(source=None):
     file names a suite that is not one of ours."""
     try:
         with open(source or INSIDER_SOURCE) as f:
-            suite = parse_deb822(f.read()).get("suites", "").strip()
+            return _channel_from_source(f.read())
     except OSError:
         return "stable"
+
+
+def _channel_from_source(text):
+    suites = parse_deb822(text).get("suites", "").split()
     for channel, name in CHANNEL_SUITES.items():
-        if suite == name:
+        if suites and suites[0] == name:
             return channel
     return "unknown"
 
 
 def insider_source_text(channel, cfg=None):
-    """The apt source of a channel: its suite on the archive's mirrors."""
+    """The apt source of a channel: its suites on the archive's mirrors."""
     if channel not in CHANNEL_SUITES:
         raise ValueError(channel)
     cfg = cfg or archive_config()
@@ -974,9 +979,11 @@ def insider_source_text(channel, cfg=None):
                 and not re.search(r"\s", test_key)):
             raise InsiderError("a test tree needs RAYE_INSIDER_KEYRING, an existing keyring")
         uris, keyring = test_uris, test_key
-    return ("# Raye Insider channel, written by Raye Update. Change it in\n"
+    suites = " ".join(CHANNEL_SUITES[name]
+                      for name in reversed(CHANNELS[1:CHANNELS.index(channel) + 1]))
+    return (_INSIDER_HEADER +
             "# Settings > Raye Update > Raye Insider (or: raye-update channel set stable).\n"
-            f"Types: deb\nURIs: {uris}\nSuites: {CHANNEL_SUITES[channel]}\n"
+            f"Types: deb\nURIs: {uris}\nSuites: {suites}\n"
             "Components: main\nArchitectures: amd64\n"
             f"Signed-By: {keyring}\n")
 
@@ -993,7 +1000,11 @@ def set_channel(channel, source=None):
         except FileNotFoundError:
             pass
         return before
-    text = insider_source_text(channel)       # raises before anything is written
+    _write_insider_source(path, insider_source_text(channel))
+    return before
+
+
+def _write_insider_source(path, text):
     directory = os.path.dirname(path)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".raye-insider-")
     try:
@@ -1007,7 +1018,27 @@ def set_channel(channel, source=None):
         except OSError:
             pass
         raise
-    return before
+
+
+def _refresh_insider_source():
+    path = INSIDER_SOURCE
+    try:
+        if os.path.islink(path):
+            return
+        try:
+            with open(path) as f:
+                existing = f.read()
+        except FileNotFoundError:
+            return
+        if not existing.startswith(_INSIDER_HEADER):
+            return
+        channel = _channel_from_source(existing)
+        if channel in CHANNEL_SUITES:
+            text = insider_source_text(channel)
+            if existing != text:
+                _write_insider_source(path, text)
+    except (OSError, UnicodeError, InsiderError) as exc:
+        log(f"raye-update: could not refresh {path}: {exc}")
 
 
 LEAVE_NOTE = ("Back on Stable. Nothing is downgraded: the newer versions you got stay "
@@ -1992,6 +2023,7 @@ def check(state, now=None, lists_timeout=3600, firmware=True, asked=False):
     def show(pct):
         state.checkPercent = pct
         save_run(state)
+    _refresh_insider_source()
     try:
         pending, broken, err = list_updates(show if CHECK_PROGRESS else None, lists_timeout)
         waited = 0
