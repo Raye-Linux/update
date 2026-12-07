@@ -5,11 +5,11 @@ set -u
 state=${RAYE_UPDATE_STATE:-/var/lib/raye-update/state.json}
 seen=${XDG_STATE_HOME:-$HOME/.local/state}/raye/updates-notified
 seen_waiting=${XDG_STATE_HOME:-$HOME/.local/state}/raye/updates-waiting-notified
+seen_installed=${XDG_STATE_HOME:-$HOME/.local/state}/raye/updates-installed-notified
 [ -r "$state" ] || exit 0
 
-# one line each: mode ("ready"|"waiting"|""), key of the set, how many updates,
-# their names, and waitReason. Updates that need no restart install on their own
-# and are never announced here.
+# one line each: mode ("ready"|"waiting"|"installed"|""), key of the set, how many
+# updates, their names, and waitReason.
 info=$(python3 - "$state" <<'PY' 2>/dev/null
 import hashlib, json, sys
 s = json.load(open(sys.argv[1]))
@@ -21,6 +21,7 @@ reason = ""
 if "phase" in s:
     pending = s.get("pending") or []
     fw = s.get("firmware") or []
+    last = s.get("lastInstall") or {}
     if s.get("phase") == "ready" and s.get("needsRestart") is True:
         wait = [p for p in pending if p.get("restart", True)]
         names = [p.get("name", "") for p in wait] + [f.get("device", "") for f in fw]
@@ -38,6 +39,15 @@ if "phase" in s:
         key = hashlib.sha1("\n".join(sorted(items)).encode()).hexdigest()[:12]
         count = len(names)
         reason = str(s.get("waitReason") or "")
+    elif s.get("phase") == "idle" and isinstance(last, dict) and last.get("ok") is True:
+        ts = last.get("time")
+        inst_pkgs = [str(p) for p in (last.get("packages") or []) if p]
+        inst_count = int(last.get("count", 0) or 0) + int(last.get("firmware", 0) or 0)
+        if ts and inst_count > 0:
+            mode = "installed"
+            key = str(int(float(ts)))
+            count = inst_count
+            names = inst_pkgs
 else:
     if s.get("state") == "ready" and s.get("ready_id"):
         mode = "ready"
@@ -56,6 +66,66 @@ count=$(printf '%s\n' "$info" | sed -n 3p)
 names=$(printf '%s\n' "$info" | sed -n 4p)
 reason=$(printf '%s\n' "$info" | sed -n 5p)
 [ -n "$mode" ] && [ -n "$ready" ] || exit 0
+
+if [ "$mode" = installed ]; then
+    [ "$(cat "$seen_installed" 2>/dev/null)" = "$ready" ] && exit 0
+    mkdir -p "$(dirname "$seen_installed")"
+    echo "$ready" > "$seen_installed"
+    lang=${LANGUAGE:-${LANG:-}}
+    lang=${lang%%:*}
+    case "$lang" in
+        fr*) title="Système mis à jour"
+             if [ "$count" = 1 ]; then
+                 body="1 mise à jour a été installée."
+             else
+                 body="$count mises à jour ont été installées."
+             fi
+             [ -n "$names" ] && body="$body
+Installé : $names" ;;
+        es*) title="Sistema actualizado"
+             if [ "$count" = 1 ]; then
+                 body="Se instaló 1 actualización."
+             else
+                 body="Se instalaron $count actualizaciones."
+             fi
+             [ -n "$names" ] && body="$body
+Instalado: $names" ;;
+        de*) title="System aktualisiert"
+             if [ "$count" = 1 ]; then
+                 body="1 Update wurde installiert."
+             else
+                 body="$count Updates wurden installiert."
+             fi
+             [ -n "$names" ] && body="$body
+Installiert: $names" ;;
+        pt*) title="Sistema atualizado"
+             if [ "$count" = 1 ]; then
+                 body="1 atualização foi instalada."
+             else
+                 body="$count atualizações foram instaladas."
+             fi
+             [ -n "$names" ] && body="$body
+Instalado: $names" ;;
+        it*) title="Sistema aggiornato"
+             if [ "$count" = 1 ]; then
+                 body="1 aggiornamento è stato installato."
+             else
+                 body="$count aggiornamenti sono stati installati."
+             fi
+             [ -n "$names" ] && body="$body
+Installato: $names" ;;
+        *)   title="System updated"
+             if [ "$count" = 1 ]; then
+                 body="1 update was installed."
+             else
+                 body="$count updates were installed."
+             fi
+             [ -n "$names" ] && body="$body
+Installed: $names" ;;
+    esac
+    notify-send --app-name="Raye Update" --icon=system-software-update "$title" "$body"
+    exit 0
+fi
 
 if [ "$mode" = waiting ]; then
     [ "$(cat "$seen_waiting" 2>/dev/null)" = "$ready" ] && exit 0

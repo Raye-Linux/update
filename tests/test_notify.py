@@ -192,3 +192,28 @@ def test_waiting_updates_in_french(tmp_path):
     assert "Mises à jour disponibles" in out
     assert "1 mise à jour est disponible et en attente de téléchargement." in out
     assert "Ouvrir les paramètres" in out
+
+
+def test_installed_updates_notify_once(tmp_path):
+    state = {
+        "version": 2,
+        "phase": "idle",
+        "pending": [],
+        "firmware": [],
+        "lastInstall": {
+            "time": 1796641431.1,
+            "count": 2,
+            "firmware": 0,
+            "ok": True,
+            "packages": ["raye-theme", "raye-community"],
+        },
+    }
+    out = run_notify(tmp_path, state, answer="")
+    assert out is not None
+    assert "System updated" in out
+    assert "2 updates were installed." in out
+    assert "Installed: raye-theme, raye-community" in out
+    # Same install timestamp is not announced twice
+    (tmp_path / "bin").rename(tmp_path / "bin1")
+    (tmp_path / "notify.log").unlink()
+    assert run_notify(tmp_path, state, answer="") is None
