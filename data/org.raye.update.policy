@@ -10,12 +10,16 @@
     <description xml:lang="de">Updates installieren oder planen</description>
     <description xml:lang="pt_BR">Instalar ou agendar atualizações</description>
     <description xml:lang="it">Installa o pianifica gli aggiornamenti</description>
+    <description xml:lang="ru">Установить или запланировать обновления</description>
+    <description xml:lang="uk">Установити або запланувати оновлення</description>
     <message>Updating this PC needs your permission</message>
     <message xml:lang="fr">La mise à jour de ce PC demande votre autorisation</message>
     <message xml:lang="es">Para actualizar este PC se necesita tu permiso</message>
     <message xml:lang="de">Zum Aktualisieren dieses PCs ist Ihre Erlaubnis erforderlich</message>
     <message xml:lang="pt_BR">Atualizar este PC exige sua permissão</message>
     <message xml:lang="it">Per aggiornare questo PC serve la tua autorizzazione</message>
+    <message xml:lang="ru">Для обновления этого ПК требуется ваше разрешение</message>
+    <message xml:lang="uk">Для оновлення цього ПК потрібен ваш дозвіл</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
