@@ -168,3 +168,52 @@ def test_new_firmware_for_the_same_device_is_told_again(tmp_path):
     (tmp_path / "bin").rename(tmp_path / "bin1")
     (tmp_path / "notify.log").unlink()
     assert run_notify(tmp_path, v2([], firmware=["UEFI dbx"], to="372")) is not None
+
+
+def test_waiting_updates_notify_once_with_open_settings(tmp_path):
+    state = v2([("raye-theme", True), ("firefox", False)], phase="waiting", needs=False)
+    state["waitReason"] = "battery"
+    out = run_notify(tmp_path, state, answer="")
+    assert out is not None
+    assert "Updates available" in out
+    assert "2 updates are available and waiting to download." in out
+    assert "Open Settings" in out
+    # Same waiting set is not announced twice
+    (tmp_path / "bin").rename(tmp_path / "bin1")
+    (tmp_path / "notify.log").unlink()
+    assert run_notify(tmp_path, state, answer="") is None
+
+
+def test_waiting_updates_in_french(tmp_path):
+    state = v2([("linux-image-7.3", True)], phase="waiting", needs=False)
+    state["waitReason"] = "metered"
+    out = run_notify(tmp_path, state, answer="", lang="fr_CA.UTF-8")
+    assert out is not None
+    assert "Mises à jour disponibles" in out
+    assert "1 mise à jour est disponible et en attente de téléchargement." in out
+    assert "Ouvrir les paramètres" in out
+
+
+def test_installed_updates_notify_once(tmp_path):
+    state = {
+        "version": 2,
+        "phase": "idle",
+        "pending": [],
+        "firmware": [],
+        "lastInstall": {
+            "time": 1796641431.1,
+            "count": 2,
+            "firmware": 0,
+            "ok": True,
+            "packages": ["raye-theme", "raye-community"],
+        },
+    }
+    out = run_notify(tmp_path, state, answer="")
+    assert out is not None
+    assert "System updated" in out
+    assert "2 updates were installed." in out
+    assert "Installed: raye-theme, raye-community" in out
+    # Same install timestamp is not announced twice
+    (tmp_path / "bin").rename(tmp_path / "bin1")
+    (tmp_path / "notify.log").unlink()
+    assert run_notify(tmp_path, state, answer="") is None

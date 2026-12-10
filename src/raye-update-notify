@@ -4,38 +4,199 @@
 set -u
 state=${RAYE_UPDATE_STATE:-/var/lib/raye-update/state.json}
 seen=${XDG_STATE_HOME:-$HOME/.local/state}/raye/updates-notified
+seen_waiting=${XDG_STATE_HOME:-$HOME/.local/state}/raye/updates-waiting-notified
+seen_installed=${XDG_STATE_HOME:-$HOME/.local/state}/raye/updates-installed-notified
 [ -r "$state" ] || exit 0
 
-# one line each: the key of the set that needs a restart (empty when nothing
-# does), how many updates wait for it, and their names. Updates that need no
-# restart install on their own and are never announced here.
+# one line each: mode ("ready"|"waiting"|"installed"|""), key of the set, how many
+# updates, their names, and waitReason.
 info=$(python3 - "$state" <<'PY' 2>/dev/null
 import hashlib, json, sys
 s = json.load(open(sys.argv[1]))
+mode = ""
+key = ""
+count = 0
+names = []
+reason = ""
 if "phase" in s:
-    wait = [p for p in s.get("pending") or [] if p.get("restart", True)]
+    pending = s.get("pending") or []
     fw = s.get("firmware") or []
-    names = [p.get("name", "") for p in wait] + [f.get("device", "") for f in fw]
-    ready = s.get("phase") == "ready" and s.get("needsRestart") is True and names
-    # versions in the key: the next libc6 or raye-theme has the same name
-    items = [f"{p.get('name', '')}={p.get('to', '')}" for p in wait]
-    items += [f"fw:{f.get('deviceId', '')}={f.get('to', '')}" for f in fw]
-    key = hashlib.sha1("\n".join(sorted(items)).encode()).hexdigest()[:12] if ready else ""
-    count = len(names)
+    last = s.get("lastInstall") or {}
+    if s.get("phase") == "ready" and s.get("needsRestart") is True:
+        wait = [p for p in pending if p.get("restart", True)]
+        names = [p.get("name", "") for p in wait] + [f.get("device", "") for f in fw]
+        if names:
+            items = [f"{p.get('name', '')}={p.get('to', '')}" for p in wait]
+            items += [f"fw:{f.get('deviceId', '')}={f.get('to', '')}" for f in fw]
+            mode = "ready"
+            key = hashlib.sha1("\n".join(sorted(items)).encode()).hexdigest()[:12]
+            count = len(names)
+    elif s.get("phase") == "waiting" and (pending or fw):
+        names = [p.get("name", "") for p in pending] + [f.get("device", "") for f in fw]
+        items = [f"{p.get('name', '')}={p.get('to', '')}" for p in pending]
+        items += [f"fw:{f.get('deviceId', '')}={f.get('to', '')}" for f in fw]
+        mode = "waiting"
+        key = hashlib.sha1("\n".join(sorted(items)).encode()).hexdigest()[:12]
+        count = len(names)
+        reason = str(s.get("waitReason") or "")
+    elif s.get("phase") == "idle" and isinstance(last, dict) and last.get("ok") is True:
+        ts = last.get("time")
+        inst_pkgs = [str(p) for p in (last.get("packages") or []) if p]
+        inst_count = int(last.get("count", 0) or 0) + int(last.get("firmware", 0) or 0)
+        if ts and inst_count > 0:
+            mode = "installed"
+            key = str(int(float(ts)))
+            count = inst_count
+            names = inst_pkgs
 else:
-    key = s["ready_id"] if s.get("state") == "ready" else ""
-    names = []
-    # firmware updates count too: a set with only a firmware update said "0"
-    count = int(s.get("updates", 0) or 0) + len(s.get("firmware") or [])
+    if s.get("state") == "ready" and s.get("ready_id"):
+        mode = "ready"
+        key = s["ready_id"]
+        count = int(s.get("updates", 0) or 0) + len(s.get("firmware") or [])
+print(mode)
 print(key)
 print(count)
 print(", ".join(n.split(":")[0] for n in names[:3]) + (", …" if len(names) > 3 else ""))
+print(reason)
 PY
 )
-ready=$(printf '%s\n' "$info" | sed -n 1p)
-count=$(printf '%s\n' "$info" | sed -n 2p)
-names=$(printf '%s\n' "$info" | sed -n 3p)
-[ -n "$ready" ] || exit 0
+mode=$(printf '%s\n' "$info" | sed -n 1p)
+ready=$(printf '%s\n' "$info" | sed -n 2p)
+count=$(printf '%s\n' "$info" | sed -n 3p)
+names=$(printf '%s\n' "$info" | sed -n 4p)
+reason=$(printf '%s\n' "$info" | sed -n 5p)
+[ -n "$mode" ] && [ -n "$ready" ] || exit 0
+
+if [ "$mode" = installed ]; then
+    [ "$(cat "$seen_installed" 2>/dev/null)" = "$ready" ] && exit 0
+    mkdir -p "$(dirname "$seen_installed")"
+    echo "$ready" > "$seen_installed"
+    lang=${LANGUAGE:-${LANG:-}}
+    lang=${lang%%:*}
+    case "$lang" in
+        fr*) title="Système mis à jour"
+             if [ "$count" = 1 ]; then
+                 body="1 mise à jour a été installée."
+             else
+                 body="$count mises à jour ont été installées."
+             fi
+             [ -n "$names" ] && body="$body
+Installé : $names" ;;
+        es*) title="Sistema actualizado"
+             if [ "$count" = 1 ]; then
+                 body="Se instaló 1 actualización."
+             else
+                 body="Se instalaron $count actualizaciones."
+             fi
+             [ -n "$names" ] && body="$body
+Instalado: $names" ;;
+        de*) title="System aktualisiert"
+             if [ "$count" = 1 ]; then
+                 body="1 Update wurde installiert."
+             else
+                 body="$count Updates wurden installiert."
+             fi
+             [ -n "$names" ] && body="$body
+Installiert: $names" ;;
+        pt*) title="Sistema atualizado"
+             if [ "$count" = 1 ]; then
+                 body="1 atualização foi instalada."
+             else
+                 body="$count atualizações foram instaladas."
+             fi
+             [ -n "$names" ] && body="$body
+Instalado: $names" ;;
+        it*) title="Sistema aggiornato"
+             if [ "$count" = 1 ]; then
+                 body="1 aggiornamento è stato installato."
+             else
+                 body="$count aggiornamenti sono stati installati."
+             fi
+             [ -n "$names" ] && body="$body
+Installato: $names" ;;
+        *)   title="System updated"
+             if [ "$count" = 1 ]; then
+                 body="1 update was installed."
+             else
+                 body="$count updates were installed."
+             fi
+             [ -n "$names" ] && body="$body
+Installed: $names" ;;
+    esac
+    notify-send --app-name="Raye Update" --icon=system-software-update "$title" "$body"
+    exit 0
+fi
+
+if [ "$mode" = waiting ]; then
+    [ "$(cat "$seen_waiting" 2>/dev/null)" = "$ready" ] && exit 0
+    mkdir -p "$(dirname "$seen_waiting")"
+    echo "$ready" > "$seen_waiting"
+    lang=${LANGUAGE:-${LANG:-}}
+    lang=${lang%%:*}
+    case "$lang" in
+        fr*) title="Mises à jour disponibles"
+             if [ "$count" = 1 ]; then
+                 body="1 mise à jour est disponible et en attente de téléchargement."
+             else
+                 body="$count mises à jour sont disponibles et en attente de téléchargement."
+             fi
+             [ -n "$names" ] && body="$body
+Paquets : $names"
+             open_lbl="Ouvrir les paramètres" ;;
+        es*) title="Actualizaciones disponibles"
+             if [ "$count" = 1 ]; then
+                 body="1 actualización disponible esperando descarga."
+             else
+                 body="$count actualizaciones disponibles esperando descarga."
+             fi
+             [ -n "$names" ] && body="$body
+Paquetes: $names"
+             open_lbl="Abrir configuración" ;;
+        de*) title="Updates verfügbar"
+             if [ "$count" = 1 ]; then
+                 body="1 Update ist verfügbar und wartet auf den Download."
+             else
+                 body="$count Updates sind verfügbar und warten auf den Download."
+             fi
+             [ -n "$names" ] && body="$body
+Pakete: $names"
+             open_lbl="Einstellungen öffnen" ;;
+        pt*) title="Atualizações disponíveis"
+             if [ "$count" = 1 ]; then
+                 body="1 atualização disponível aguardando download."
+             else
+                 body="$count atualizações disponíveis aguardando download."
+             fi
+             [ -n "$names" ] && body="$body
+Pacotes: $names"
+             open_lbl="Abrir configurações" ;;
+        it*) title="Aggiornamenti disponibili"
+             if [ "$count" = 1 ]; then
+                 body="1 aggiornamento disponibile in attesa di download."
+             else
+                 body="$count aggiornamenti disponibili in attesa di download."
+             fi
+             [ -n "$names" ] && body="$body
+Pacchetti: $names"
+             open_lbl="Apri impostazioni" ;;
+        *)   title="Updates available"
+             if [ "$count" = 1 ]; then
+                 body="1 update is available and waiting to download."
+             else
+                 body="$count updates are available and waiting to download."
+             fi
+             [ -n "$names" ] && body="$body
+Packages: $names"
+             open_lbl="Open Settings" ;;
+    esac
+    answer=$(notify-send --app-name="Raye Update" --icon=system-software-update \
+        --action=settings="$open_lbl" --wait "$title" "$body")
+    if [ "$answer" = settings ]; then
+        raye-settings --page update >/dev/null 2>&1 &
+    fi
+    exit 0
+fi
+
 [ "$(cat "$seen" 2>/dev/null)" = "$ready" ] && exit 0
 mkdir -p "$(dirname "$seen")"
 echo "$ready" > "$seen"

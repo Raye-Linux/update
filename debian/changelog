@@ -1,3 +1,11 @@
+raye-update (1.0.7) resolute; urgency=medium
+
+  * Notify when system and app updates are waiting to download (battery or
+    metered network) with an Open Settings button, and when background live
+    updates finish installing.
+
+ -- techoraye <190692880+techoraye@users.noreply.github.com>  Mon, 07 Dec 2026 15:12:00 +0000
+
 raye-update (1.0.5) resolute; urgency=medium
 
   * Raye Insider: Dev now also gets Beta and Public Beta updates, and Beta gets
