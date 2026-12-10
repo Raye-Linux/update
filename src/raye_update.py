@@ -38,6 +38,7 @@ docs/state.md describes every key.
 import contextlib
 import hashlib
 import fcntl
+import glob
 import json
 import os
 import re
@@ -53,6 +54,11 @@ STATE = "/var/lib/raye-update/state.json"
 OFFLINE_LINK = "/system-update"
 OFFLINE_TARGET = "/var/lib/raye-update/offline"
 GAME_FLAG = "/run/raye/game-active"
+# Game mode's "on now" file, one per sign-in (raye-game-start in raye-base)
+GAME_SESSIONS = "/run/user/*/raye-game-mode/active"
+# the regular look waits for a game to end: asks every minute, at most 90 min
+GAME_WAIT_STEP = 60
+GAME_WAIT_MAX = 90 * 60
 ARCHIVES = "/var/cache/apt/archives"
 FIRMWARE_CACHE = "/var/cache/raye-update/firmware"
 RAYE_TPM = "/usr/libexec/raye-tpm"   # not in PATH
@@ -1151,9 +1157,10 @@ def is_metered():
     return any(line.split(":", 1)[-1].startswith("yes") for line in out.splitlines())
 
 
-def is_gaming(flag=None):
-    """A game is running if Game mode set its flag, or GameMode says so."""
-    if os.path.exists(flag or GAME_FLAG):
+def is_gaming(flag=None, sessions=None):
+    """A game is running if Game mode is on in someone's sign-in, or GameMode
+    says so. This runs as root: gamemoded -s here only sees root's bus."""
+    if os.path.exists(flag or GAME_FLAG) or glob.glob(sessions or GAME_SESSIONS):
         return True
     try:
         out = subprocess.run(["gamemoded", "-s"], capture_output=True, text=True,
@@ -1161,6 +1168,21 @@ def is_gaming(flag=None):
     except (OSError, subprocess.TimeoutExpired):
         return False
     return "is active" in out
+
+
+def wait_out_game(sleep=time.sleep):
+    """The timer's regular look waits while a game runs: reading the lists
+    takes seconds of processor and disk, a run of stutters in a game.
+    False when the game is still on after GAME_WAIT_MAX (the next look
+    comes with the timer). "Check for updates" pressed meanwhile ends the
+    wait: a person is watching."""
+    waited = 0
+    while is_gaming() and not os.path.exists(CHECK_ASKED):
+        if waited >= GAME_WAIT_MAX:
+            return False
+        sleep(GAME_WAIT_STEP)
+        waited += GAME_WAIT_STEP
+    return True
 
 
 def free_bytes(path):
@@ -3458,6 +3480,9 @@ def main(argv):
         return 1
     if command == "shutdown-screen":
         return shutdown_screen()           # no lock: an "auto" run may hold it
+    if command == "auto" and not wait_out_game():
+        log("raye-update: a game is still running, the lists are read at the next look")
+        return 0
     if command in ("check", "auto"):
         return run_auto(load(), command, time.time())   # saves through save_run
     if command == "install-live":

@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import os
+import pathlib
+
+import pytest
 
 from conftest import fixture, ru
 
@@ -53,6 +56,22 @@ def test_is_gaming_follows_the_game_mode_flag(tmp_path, monkeypatch):
     assert not ru.is_gaming(str(flag))
     flag.write_text("")
     assert ru.is_gaming(str(flag))
+
+
+def test_is_gaming_sees_game_mode_in_a_session(tmp_path, monkeypatch):
+    # Raye Update runs as root: gamemoded -s there asks a bus that has no
+    # game, so Game mode's "on now" file in each sign-in is what tells
+    monkeypatch.setattr(ru.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    flag = str(tmp_path / "game-active")
+    sessions = str(tmp_path / "user" / "*" / "raye-game-mode" / "active")
+    assert not ru.is_gaming(flag, sessions)
+    on = tmp_path / "user" / "1000" / "raye-game-mode"
+    on.mkdir(parents=True)
+    (on / "watch").write_text("")
+    assert not ru.is_gaming(flag, sessions)
+    (on / "active").write_text("")
+    assert ru.is_gaming(flag, sessions)
+    assert ru.GAME_SESSIONS == "/run/user/*/raye-game-mode/active"
 
 
 def _supply(root, name, kind, **files):
@@ -201,3 +220,56 @@ def test_a_pause_set_during_a_run_wins(paths, monkeypatch):
     monkeypatch.setattr(ru, "check", check_then_pause)
     ru.main(["raye-update", "auto"])
     assert ru.load().phase == "paused"
+
+
+def test_the_regular_look_waits_for_the_game_to_end(monkeypatch, tmp_path):
+    # reading the lists takes seconds of processor and disk: in a game that
+    # is a run of stutters, so the timer's look waits for the game's end
+    monkeypatch.setattr(ru, "CHECK_ASKED", str(tmp_path / "check-asked"))
+    games = iter([True, True, False])
+    monkeypatch.setattr(ru, "is_gaming", lambda: next(games))
+    slept = []
+    assert ru.wait_out_game(sleep=slept.append)
+    assert slept == [ru.GAME_WAIT_STEP] * 2
+
+
+def test_the_regular_look_gives_up_on_a_very_long_game(monkeypatch, tmp_path):
+    monkeypatch.setattr(ru, "CHECK_ASKED", str(tmp_path / "check-asked"))
+    monkeypatch.setattr(ru, "is_gaming", lambda: True)
+    slept = []
+    assert not ru.wait_out_game(sleep=slept.append)
+    assert sum(slept) == ru.GAME_WAIT_MAX
+    assert ru.GAME_WAIT_STEP == 60 and ru.GAME_WAIT_MAX == 90 * 60
+
+
+def test_check_for_updates_pressed_during_a_game_does_not_wait(monkeypatch, tmp_path):
+    asked = tmp_path / "check-asked"
+    asked.write_text("")
+    monkeypatch.setattr(ru, "CHECK_ASKED", str(asked))
+    monkeypatch.setattr(ru, "is_gaming", lambda: True)
+    slept = []
+    assert ru.wait_out_game(sleep=slept.append)
+    assert slept == []
+    # the mark stays for check() to use up
+    assert asked.exists()
+
+
+def test_auto_does_not_read_the_lists_while_a_game_goes_on(monkeypatch, tmp_path):
+    monkeypatch.setattr(ru.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(ru, "wait_out_game", lambda: False)
+    monkeypatch.setattr(ru, "run_auto", lambda *a: pytest.fail("the lists were read in a game"))
+    assert ru.main(["raye-update", "auto"]) == 0
+    # a person's check is not held back
+    called = []
+    monkeypatch.setattr(ru, "run_auto", lambda state, command, now: called.append(command) or 0)
+    monkeypatch.setattr(ru, "load", lambda: None)
+    assert ru.main(["raye-update", "check"]) == 0
+    assert called == ["check"]
+
+
+def test_the_service_has_time_for_a_game_and_then_a_download():
+    unit = (pathlib.Path(__file__).resolve().parents[1] / "data" / "raye-update.service").read_text()
+    limit = next(l.split("=", 1)[1] for l in unit.splitlines() if l.startswith("TimeoutStartSec="))
+    hours, _, minutes = limit.partition("h")
+    seconds = int(hours) * 3600 + int(minutes.rstrip("min") or 0) * 60
+    assert seconds >= ru.GAME_WAIT_MAX + 2 * 3600

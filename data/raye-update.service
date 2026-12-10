@@ -11,4 +11,5 @@ ExecStart=/usr/libexec/raye-update auto
 Nice=10
 IOSchedulingClass=idle
 CPUSchedulingPolicy=batch
-TimeoutStartSec=2h
+# up to 90 min waiting for a game to end, then 2 h for the lists and files
+TimeoutStartSec=3h30min

@@ -37,6 +37,7 @@ def paths(tmp_path, monkeypatch):
     monkeypatch.setattr(ru, "OFFLINE_LINK", p["link"])
     monkeypatch.setattr(ru, "OFFLINE_TARGET", p["target"])
     monkeypatch.setattr(ru, "GAME_FLAG", p["game"])
+    monkeypatch.setattr(ru, "GAME_SESSIONS", str(tmp_path / "user" / "*" / "raye-game-mode" / "active"))
     monkeypatch.setattr(ru, "FIRMWARE_CACHE", str(tmp_path / "firmware"))
     # never the machine's own apt cache
     monkeypatch.setattr(ru, "ARCHIVES", str(tmp_path / "archives"))

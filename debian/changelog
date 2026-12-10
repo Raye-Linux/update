@@ -1,3 +1,16 @@
+raye-update (1.0.8) resolute; urgency=medium
+
+  * Updates wait for the end of a game again. Raye Update runs for the whole
+    PC and could not see a game started in someone's session, so it could
+    download and install updates, or restart outside active hours, in the
+    middle of a game. It now sees Game mode on in any session.
+  * The regular look for updates also waits for the game to end (up to 90
+    minutes): reading the update lists took seconds of processor and disk
+    and made games stutter. "Check for updates" pressed in Settings still
+    looks at once.
+
+ -- techoraye <190692880+techoraye@users.noreply.github.com>  Thu, 10 Dec 2026 23:30:00 +0000
+
 raye-update (1.0.7) resolute; urgency=medium
 
   * Notify when system and app updates are waiting to download (battery or
