@@ -18,6 +18,9 @@ raye-update (1.0.9) resolute; urgency=high
     not recognised and only dpkg --configure -a was tried. apt's own repair
     now runs, its downloads are tried again, and a failure names the
     package.
+  * An install at start-up that was cut short and lost its start-up link no
+    longer leaves the PC "installing" for ever: what dpkg left is finished
+    and the updates are looked for again.
   * A failed install names the package that failed instead of "Something
     went wrong", and the full error goes to the journal.
 

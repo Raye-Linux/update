@@ -179,6 +179,10 @@ def test_auto_brings_an_armed_set_to_the_newest_and_keeps_it_armed(paths, monkey
 
 def test_auto_leaves_the_start_up_install_alone_while_it_runs(paths, monkeypatch):
     ru.save(ru.State(phase="installing", readyId="x", armed={"then": "restart", "at": 0}))
+    # while it runs, /system-update still points at us
+    os.makedirs(os.path.dirname(paths["target"]), exist_ok=True)
+    open(paths["target"], "w").close()
+    os.symlink(paths["target"], paths["link"])
     monkeypatch.setattr(ru.os, "geteuid", lambda: 0)
     monkeypatch.setattr(ru, "check", lambda *a, **k: (_ for _ in ()).throw(AssertionError()))
     assert ru.main(["raye-update", "auto"]) == 0

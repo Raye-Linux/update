@@ -3568,7 +3568,14 @@ def refresh_armed(state, now, lists_timeout=3600, download_timeout=None, asked=F
 
 def run_auto(state, command, now):
     if state.phase == "installing" and state.armed:
-        return 0                    # the install at start-up runs or was cut: leave it
+        if offline_owner() == "raye":
+            return 0                # the install at start-up runs, or runs again at the next start
+        # it was cut and the PC started without it: what dpkg left is finished
+        # below, and the updates are looked for again. Left alone, this state
+        # never changed again (seen on a 1.0 PC cut twice half way).
+        log("raye-update: the install at start-up was cut short, it is finished now")
+        state.armed, state.installAttempts = None, 0
+        state.phase, state.installPercent = ("ready" if state.readyId else "idle"), 0
     if state.phase == "armed":
         # the install at the next start takes the newest version, also one
         # that came out after the person chose to restart

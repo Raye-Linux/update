@@ -309,3 +309,19 @@ def test_a_download_that_keeps_failing_names_the_package_and_tries_later(paths, 
     st = ru.State(phase="idle")
     assert ru.heal(st) is False
     assert st.error["code"] == "repair-failed" and st.error["detail"] == "firefox"
+
+
+def test_a_start_up_install_cut_short_whose_link_is_gone_is_finished(paths, journal, monkeypatch):
+    # seen on the test PC: the install at start-up was cut twice, the PC then
+    # started to the desktop without /system-update and the state said
+    # "installing" for ever, so every run left it alone and nothing happened
+    monkeypatch.setattr(ru, "HEAL", True)
+    order = []
+    monkeypatch.setattr(ru, "heal", lambda st: order.append("heal") or True)
+    monkeypatch.setattr(ru, "check", lambda st, now, asked=False: order.append("check") or st)
+    monkeypatch.setattr(ru, "take_check_asked", lambda: False)
+    st = ru.State(phase="installing", armed={"then": "restart", "at": 0}, installAttempts=2)
+    assert not os.path.lexists(paths["link"])
+    ru.run_auto(st, "auto", 1000)
+    assert order == ["heal", "check"]
+    assert st.armed is None and st.installAttempts == 0
