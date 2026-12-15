@@ -11,5 +11,6 @@ ExecStart=/usr/libexec/raye-update auto
 Nice=10
 IOSchedulingClass=idle
 CPUSchedulingPolicy=batch
-# up to 90 min waiting for a game to end, then 2 h for the lists and files
-TimeoutStartSec=3h30min
+# no time limit: a repair or an install on an old hard disk takes hours, and
+# killing dpkg half way is what left PCs unable to update (1.0.9)
+TimeoutStartSec=infinity

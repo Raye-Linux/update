@@ -130,14 +130,14 @@ MAX_ATTEMPTS = 3              # boots that may try to finish one install
 SPARE_BYTES = 1 << 30         # free space kept on top of what apt needs
 
 PHASES = ("idle", "checking", "waiting", "downloading", "ready", "armed",
-          "installing", "paused", "error")
+          "installing", "paused", "error", "repairing")
 WAIT_REASONS = ("", "game", "metered", "battery", "busy")
 NATIVE_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(os.uname().machine, os.uname().machine)
 # where one update is while updates install in use
 PACKAGE_STATES = ("queued", "installing", "installed", "failed")
 KINDS = ("kernel", "driver", "security", "app", "system")
 ERROR_CODES = ("no-internet", "server", "no-space", "broken", "install-failed",
-               "firmware-failed", "unknown")
+               "firmware-failed", "unknown", "interrupted", "repair-failed", "package-failed")
 
 # why one repository could not be read, while the others still could
 SOURCE_PROBLEMS = ("offline", "missing", "unsigned", "invalid", "unknown")
@@ -158,6 +158,33 @@ FROM_CACHE = ["--no-download", "--fix-missing"]
 # never removes a package: new dependencies (a new kernel ABI) come in,
 # anything that would need a removal waits for a person to decide
 UPGRADE = ["upgrade", "--with-new-pkgs"]
+# A version jump (1.0 to 2.0) replaces some packages with others: apt's
+# dist-upgrade takes the new ones in and the old ones out, where a plain
+# upgrade keeps them back for ever. Taken only when it removes no protected
+# package and nothing a person installed. Off in the tests.
+FULL_UPGRADE = ["dist-upgrade"]
+JUMP = True
+_VERB = {}
+# Packages that hold Raye and the desktop up: no repair and no update may
+# remove one (the Store's rule since 1.0.10, the same list).
+PROTECTED = frozenset((
+    "raye-desktop", "raye-system", "raye-release", "raye-archive-keyring",
+    "raye-settings", "raye-store", "raye-update", "raye-theme", "raye-shell",
+    "raye-style", "raye-files", "raye-first-run", "raye-polkit-agent",
+    "raye-account", "plasma-desktop", "plasma-workspace", "plasma-session-wayland",
+    "kwin-wayland", "sddm", "xwayland", "systemd", "sudo", "apt", "dpkg",
+    "network-manager", "pipewire", "grub-efi-amd64-signed", "shim-signed"))
+# dpkg's journal: a file here is an install cut short ("dpkg was
+# interrupted"), which `dpkg --audit` does not report
+DPKG_UPDATES = "/var/lib/dpkg/updates"
+# repairs before each run, and Raye Update installs its own fix first
+# (off in the tests: they fake apt one call at a time)
+HEAL = True
+SELF_FIRST = True
+SELF = "/usr/libexec/raye-update"
+# dpkg's own work runs at a normal disk priority: the unit's idle class
+# would leave a repair on a hard disk in use waiting for hours
+DISK_FAIR = ["ionice", "-c2", "-n7"]
 # Each Raye kernel version is a package of its own (linux-image-7.0.15-raye)
 # that no meta package points at, so a plain upgrade never sees it: on a PC
 # that has one, the newest is named with the upgrade. Off in the tests.
@@ -551,8 +578,29 @@ def raye_kernel_followups():
 
 
 def upgrade_args(extra=None):
-    """`upgrade --with-new-pkgs`, and the newer Raye kernel when there is one."""
-    return [*UPGRADE, *(raye_kernel_followups() if extra is None else extra)]
+    """`upgrade --with-new-pkgs` (or dist-upgrade for a version jump), and
+    the newer Raye kernel when there is one."""
+    return [*upgrade_verb(), *(raye_kernel_followups() if extra is None else extra)]
+
+
+def upgrade_verb():
+    """dist-upgrade when what it removes is safe to remove, else the plain
+    upgrade. Worked out once per list read."""
+    if not JUMP:
+        return UPGRADE
+    if "verb" not in _VERB:
+        _VERB["verb"] = UPGRADE
+        rc, out, _ = run(["apt-get", "-s", *APT_OPTS, *FULL_UPGRADE], timeout=600)
+        gone = parse_removals(out) if rc == 0 else None
+        if gone is not None:
+            hit = protected_removed(out)
+            mine = installed_by_a_person(gone) if gone else set()
+            if not hit and not mine:
+                _VERB["verb"] = FULL_UPGRADE
+            else:
+                log("raye-update: the newer versions would remove " + ", ".join(sorted({hit} - {""} | set(mine)))
+                    + ": those are kept, the rest updates")
+    return _VERB["verb"]
 
 
 def settle_raye_kernels(followups):
@@ -623,6 +671,8 @@ def classify_error(text):
                  # what "server" says. "Something went wrong" says nothing.
                  r"The repository '", t):
         return "server"
+    if re.search(r"dpkg was interrupted|needs to be reinstalled|--fix-broken", t):
+        return "interrupted"
     if re.search(r"unmet dependencies|held broken packages|Unable to correct problems", t):
         return "broken"
     return "unknown"
@@ -1207,7 +1257,7 @@ def run(cmd, timeout=3600):
     return p.returncode, p.stdout, p.stderr
 
 
-def run_with_status(cmd, on_status, timeout=7200, keep=40):
+def run_with_status(cmd, on_status, timeout=None, keep=40):
     """Run an apt command with APT::Status-Fd on a pipe; on_status(kind, item, percent, msg)
     for every status line. Returns (returncode, the last `keep` lines of output,
     all of it with keep=None)."""
@@ -1590,6 +1640,7 @@ def update_lists(on_percent=None, timeout=3600):
     """apt-get update: (returncode, stdout, stderr). With on_percent, the
     percentage apt reports goes to it as the lists come in."""
     cmd = ["apt-get", "update", *APT_OPTS]
+    _VERB.clear()
     if on_percent is None:
         return run(cmd, timeout=timeout)
     done = [0]
@@ -2512,6 +2563,122 @@ def repair_dpkg():
     run(["dpkg", "--configure", "-a", "--force-confdef", "--force-confold"])
 
 
+# --- an update cut short ------------------------------------------------------
+
+_REMV = re.compile(r"^Remv\s+([^\s:]+)", re.M)
+_FAILING = (
+    re.compile(r"dpkg: error processing (?:package|archive) (\S+?)(?:_[^\s/]*\.deb)? \("),
+    re.compile(r"The package (\S+) needs to be reinstalled"),
+    re.compile(r"Errors were encountered while processing:\n\s*(\S+)"),
+    re.compile(r"^Conf (\S+)", re.M),
+)
+
+
+def protected_removed(sim_output):
+    """The first protected package an `apt-get -s` output removes, or ""."""
+    for name in _REMV.findall(sim_output or ""):
+        if name in PROTECTED:
+            return name
+    return ""
+
+
+def failing_package(text):
+    """The package apt or dpkg names in a failure, or ""."""
+    for pattern in _FAILING:
+        m = pattern.search(text or "")
+        if m:
+            name = os.path.basename(m.group(1))
+            return name.split("_", 1)[0] if name.endswith(".deb") else name.split(":", 1)[0]
+    return ""
+
+
+def _journal_dirty():
+    try:
+        return any(not n.startswith("tmp") for n in os.listdir(DPKG_UPDATES))
+    except OSError:
+        return False
+
+
+def _left_to_fix():
+    """(something left, apt's output): what an install cut short left, as
+    apt's -f install plan, or apt refusing to plan before dpkg is finished."""
+    rc, out, err = run(["apt-get", "-s", *APT_OPTS, "-f", "install"], timeout=600)
+    text = (out or "") + (err or "")
+    plan = re.findall(r"^(?:Inst|Remv|Conf) .*$", out or "", re.M)
+    refused = rc != 0 and classify_error(text) in ("interrupted", "broken")
+    return bool(plan) or refused, text
+
+
+def dpkg_needs_repair():
+    """True when dpkg or apt were left half way: the journal of an install
+    cut short, a package half installed or half configured, or dependencies
+    an install did not get to."""
+    if _journal_dirty():
+        return True
+    if run(["dpkg", "--audit"], timeout=600)[1].strip():
+        return True
+    return bool(_left_to_fix()[0])
+
+
+def heal(state):
+    """Finish what an earlier update left half way, before anything else.
+    True when dpkg and apt are whole again; False with the state saying why.
+    Never removes a protected package and never kills dpkg on a timer: a
+    slow hard disk takes the time it takes."""
+    if not dpkg_needs_repair():
+        return True
+    log("raye-update: an earlier update was interrupted, repairing it")
+    phase = state.phase
+    state.phase, state.waitReason = "repairing", ""
+    save_run(state)
+    rc, out, err = run([*DISK_FAIR, "dpkg", "--configure", "-a",
+                        "--force-confdef", "--force-confold"], timeout=None)
+    if rc != 0:
+        log(f"raye-update: dpkg --configure -a: {(out + err)[-400:]}")
+    plan, sim = _left_to_fix()
+    hit = protected_removed(sim)
+    if hit:
+        log(f"raye-update: the repair would remove {hit}, it is not done: {sim[-400:]}")
+        set_error(state, "repair-failed", f"repairing would remove {hit}")
+        return False
+    if plan:
+        rc, out, err = run([*DISK_FAIR, "apt-get", *APT_OPTS, "-y", "-f", "install"], timeout=None)
+        if rc != 0:
+            log(f"raye-update: apt-get -f install: {(out + err)[-400:]}")
+            run([*DISK_FAIR, "dpkg", "--configure", "-a",
+                 "--force-confdef", "--force-confold"], timeout=None)
+        sim = (out or "") + (err or "") + sim
+    if dpkg_needs_repair():
+        name = failing_package(sim) or failing_package(run(["dpkg", "--audit"], timeout=600)[1])
+        log(f"raye-update: the interrupted update could not be repaired ({name or 'no package named'})")
+        set_error(state, "repair-failed", name or sim[-300:])
+        return False
+    log("raye-update: the interrupted update is repaired")
+    state.phase = phase if phase not in ("error", "repairing") else "idle"
+    state.error = None
+    save_run(state)
+    return True
+
+
+def update_myself_first(state, argv=None, execve=None):
+    """A newer Raye Update installs on its own, before anything else, and
+    the run starts again on its code: a bug in this one cannot keep back
+    its own fix. Once per run."""
+    if os.environ.get("RAYE_UPDATE_AGAIN") or \
+            not any(p["name"].split(":", 1)[0] == "raye-update" for p in state.pending):
+        return False
+    log("raye-update: a newer Raye Update installs first")
+    rc, out, err = run([*DISK_FAIR, "apt-get", *APT_OPTS, "-y", "install", "--only-upgrade",
+                        "raye-update"], timeout=None)
+    if rc != 0:
+        log(f"raye-update: it could not install first, this one carries on: {(out + err)[-400:]}")
+        return False
+    save_run(state)
+    argv = sys.argv if argv is None else argv
+    (execve or os.execve)(SELF, [SELF, *argv[1:]], {**os.environ, "RAYE_UPDATE_AGAIN": "1"})
+    return True
+
+
 def install_live(state, asked=False, gaming=None, now=None):
     """Install, while the PC is in use, the downloaded updates that need no
     restart; the rest stays ready for the next start-up. A person asking
@@ -2528,9 +2695,9 @@ def install_live(state, asked=False, gaming=None, now=None):
         state.waitReason = reason
         return state
     state.waitReason = ""
-    if dpkg_half_configured():
-        # an install cut short: apt cannot work anything out before this
-        repair_dpkg()
+    if HEAL and not heal(state):
+        # an install cut short that could not be finished: the page says which
+        return state
     if not catch_up_live(state, asked, gaming, now):
         return state
     if not live_waiting(state):
@@ -2949,7 +3116,7 @@ def install_packages(on_percent, followups=None, on_item=None):
         if kind == "pmstatus" and int(percent) not in last[-1:]:
             last.append(int(percent))
             on_percent(int(percent))
-    run(["dpkg", "--configure", "-a", "--force-confdef", "--force-confold"])
+    run(["dpkg", "--configure", "-a", "--force-confdef", "--force-confold"], timeout=None)
     # what is downloaded: a package that turned up after the download (a
     # phase that reached this PC, a newer version) waits for next time
     # instead of failing the whole install with "unable to fetch". apt only
@@ -2963,9 +3130,13 @@ def install_packages(on_percent, followups=None, on_item=None):
         rc, out = run_with_status(cmd, on_status)
         if rc != 0:
             # apt's own recovery, then one more try
-            run(["dpkg", "--configure", "-a", "--force-confdef", "--force-confold"])
-            run(["apt-get", *APT_OPTS, *pins, "-y", *FROM_CACHE, "-f", "install"])
-            rc, out = run_with_status(cmd, on_status)
+            run(["dpkg", "--configure", "-a", "--force-confdef", "--force-confold"], timeout=None)
+            _, sim, _ = run(["apt-get", "-s", *APT_OPTS, *pins, *FROM_CACHE, "-f", "install"],
+                            timeout=600)
+            if not protected_removed(sim):
+                run(["apt-get", *APT_OPTS, *pins, "-y", *FROM_CACHE, "-f", "install"], timeout=None)
+            rc, again = run_with_status(cmd, on_status)
+            out = again if rc == 0 else out + again
     if rc == 0:
         settle_raye_kernels(followups)
     return rc == 0, out
@@ -3221,14 +3392,15 @@ def install_offline(state, now=None, link=None, target=None):
     finally:
         APT_ENV.pop("DISABLE_APT_SNAPSHOT", None)
     if not ok:
+        log(f"raye-update: the install at start-up failed: {out[-1500:]}")
         if dpkg_half_configured() and state.installAttempts < MAX_ATTEMPTS:
             # keep /system-update: the next start-up tries to finish
-            set_error(state, "install-failed", out)
+            install_error(state, out)
             state.phase = "installing"
             save(state)
             return "restart"
         restore_point_after(point)
-        set_error(state, "install-failed", out)
+        install_error(state, out)
         action = after_install(state, then, before)
         _finish(state, ok=False, now=now, link=link, target=target)
         return action
@@ -3255,6 +3427,16 @@ def install_offline(state, now=None, link=None, target=None):
         state.lastInstall["count"] = max(0, state.lastInstall["count"] - len(skipped))
         save(state)
     return action
+
+
+def install_error(state, out):
+    """The error of a failed install: the package that failed when apt or
+    dpkg names one, never a bare "Something went wrong"."""
+    name = failing_package(out)
+    if name:
+        set_error(state, "package-failed", name)
+    else:
+        set_error(state, "install-failed", out)
 
 
 def _finish(state, ok, now, link, target, firmware=0):
@@ -3403,7 +3585,12 @@ def run_auto(state, command, now):
         return 0
     if state.pausedUntil:
         resume(state)               # the pause is over
+    if HEAL and not heal(state):
+        save_run(state)
+        return 1
     state = check(state, now, asked=take_check_asked())
+    if SELF_FIRST and state.phase in ("idle", "ready"):
+        update_myself_first(state)
     if command == "auto" and state.phase in ("idle", "ready") and (state.pending or state.firmware):
         # download what is new, or what was cleaned from the cache since
         if not state.readyId or (state.pending and bytes_to_download()) \

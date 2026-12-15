@@ -270,6 +270,8 @@ def test_auto_does_not_read_the_lists_while_a_game_goes_on(monkeypatch, tmp_path
 def test_the_service_has_time_for_a_game_and_then_a_download():
     unit = (pathlib.Path(__file__).resolve().parents[1] / "data" / "raye-update.service").read_text()
     limit = next(l.split("=", 1)[1] for l in unit.splitlines() if l.startswith("TimeoutStartSec="))
+    if limit == "infinity":
+        return
     hours, _, minutes = limit.partition("h")
     seconds = int(hours) * 3600 + int(minutes.rstrip("min") or 0) * 60
     assert seconds >= ru.GAME_WAIT_MAX + 2 * 3600

@@ -26,9 +26,13 @@ class Apt:
         self.interrupted = False    # dpkg was cut: apt refuses until it is finished
 
     def run(self, cmd, timeout=3600):
+        if cmd[:len(ru.DISK_FAIR)] == ru.DISK_FAIR:
+            cmd = cmd[len(ru.DISK_FAIR):]      # the disk priority of dpkg's work
         self.calls.append(cmd)
         if cmd[:3] == ["dpkg", "--configure", "-a"]:
             self.interrupted = False
+        if cmd[:2] == ["apt-get", "-s"] and "-f" in cmd and not self.interrupted:
+            return 0, "", ""                   # nothing left for apt's own repair
         if cmd[:2] == ["apt-get", "-s"]:
             if self.interrupted:
                 return 100, "", "E: dpkg was interrupted, you must manually run 'dpkg --configure -a'"
@@ -268,13 +272,15 @@ def test_a_check_finishes_an_interrupted_dpkg_and_asks_again(apt):
     assert st.phase == "idle" and st.count == 7 and st.error is None
 
 
-def test_install_now_finishes_an_interrupted_dpkg_first(apt):
+def test_install_now_finishes_an_interrupted_dpkg_first(apt, monkeypatch):
+    monkeypatch.setattr(ru, "HEAL", True)
     st = downloaded(apt)
     apt.interrupted = True
     apt.calls.clear()
     st = ru.install_live(st, asked=True)
-    repair = apt.calls.index(["dpkg", "--configure", "-a", "--force-confdef", "--force-confold"])
-    sim = next(i for i, c in enumerate(apt.calls) if c[:2] == ["apt-get", "-s"])
+    repair = next(i for i, c in enumerate(apt.calls)
+                  if c[-4:] == ["--configure", "-a", "--force-confdef", "--force-confold"])
+    sim = next(i for i, c in enumerate(apt.calls) if c[:2] == ["apt-get", "-s"] and "-f" not in c)
     assert repair < sim
     assert [c for c in apt.streams if "--no-download" in c]
 

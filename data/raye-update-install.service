@@ -21,7 +21,8 @@ ExecStart=/usr/libexec/raye-update install-offline
 StandardInput=null
 StandardOutput=journal
 StandardError=journal
-TimeoutStartSec=3h
+# no time limit: killed half way, dpkg left the PC unable to update (1.0.9)
+TimeoutStartSec=infinity
 
 [Install]
 WantedBy=system-update.target

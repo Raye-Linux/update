@@ -1,3 +1,22 @@
+raye-update (1.0.9) resolute; urgency=high
+
+  * An update cut short (a power cut, or a time limit on a slow hard disk)
+    is repaired before anything else: dpkg finishes what it started and
+    apt fixes what is left, never removing a protected package. Settings
+    says "Repairing an interrupted update" while it does, and names the
+    package when it cannot.
+  * No more time limits on installs and repairs: on an old hard disk, a
+    big update (1.0 to 2.0) took longer than two hours and was killed half
+    way, which left the PC unable to update.
+  * Raye Update installs its own update first and carries on with the new
+    code, so a bug in it can never keep back its own fix.
+  * A version jump takes the packages that replace older ones (dist-upgrade)
+    when that removes no protected package and nothing a person installed.
+  * A failed install names the package that failed instead of "Something
+    went wrong", and the full error goes to the journal.
+
+ -- techoraye <190692880+techoraye@users.noreply.github.com>  Tue, 15 Dec 2026 02:31:07 +0000
+
 raye-update (1.0.8) resolute; urgency=medium
 
   * Updates wait for the end of a game again. Raye Update runs for the whole

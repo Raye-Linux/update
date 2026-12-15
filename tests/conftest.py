@@ -17,6 +17,11 @@ def quiet_check(monkeypatch):
     monkeypatch.setattr(ru, "CHECK_PROGRESS", False)
     # the machine running the tests may have a Raye kernel of its own
     monkeypatch.setattr(ru, "FOLLOW_RAYE_KERNEL", False)
+    # dpkg's repair, Raye Update first and the version jump each ask apt
+    # more questions: on in tests/test_selfheal.py only
+    monkeypatch.setattr(ru, "HEAL", False)
+    monkeypatch.setattr(ru, "SELF_FIRST", False)
+    monkeypatch.setattr(ru, "JUMP", False)
     # never the console of the machine running the tests
     monkeypatch.setattr(ru, "TEXT_TTY", os.devnull)
 

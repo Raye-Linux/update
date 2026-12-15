@@ -17,4 +17,4 @@ IOSchedulingClass=idle
 # finished by the next start (dpkg --configure -a)
 KillSignal=SIGCONT
 TimeoutStopSec=5min
-TimeoutStartSec=2h
+TimeoutStartSec=infinity
