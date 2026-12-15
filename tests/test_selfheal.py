@@ -274,3 +274,38 @@ def test_a_jump_that_removes_a_protected_package_stays_an_upgrade(monkeypatch):
 def test_a_jump_never_removes_what_a_person_installed(monkeypatch):
     _jump(monkeypatch, ["gimp"], by_person=["gimp"])
     assert ru.upgrade_args([])[:2] == ["upgrade", "--with-new-pkgs"]
+
+
+# --- the PC of the "Wont update." report (Discord #bugs, 2026-12-15) ------------
+# firefox-l10n-* at 162.0 need firefox (= 162.0-build1); firefox 161.0.1 is
+# installed and its download from packages.mozilla.org was reset half way.
+MONO = ("Reading package lists...\nYou might want to run 'apt --fix-broken install' to correct these.\n"
+        "Unsatisfied dependencies:\n firefox-l10n-de : Depends: firefox (= 162.0-build1) but 161.0.1-build1 is installed\n"
+        "E: Unmet dependencies. Try 'apt --fix-broken install' with no packages (or specify a solution).\n")
+MONO_FIX = ("Inst firefox [161.0.1-build1] (162.0-build1 mozilla:mozilla [amd64])\n"
+            "Conf firefox (162.0-build1 mozilla:mozilla [amd64])\nConf firefox-l10n-de (162.0-build1 mozilla:mozilla [all])\n")
+
+
+def test_apts_unmet_dependencies_is_not_something_went_wrong():
+    # the old pattern was lowercase: apt's capital U fell through to "unknown"
+    assert ru.classify_error(MONO) != "unknown"
+
+
+def test_the_reported_pc_is_repaired_and_flaky_downloads_are_tried_again(paths, journal, monkeypatch):
+    apt = Apt(audit="The following packages have been unpacked but not yet configured:\n firefox-l10n-de\n",
+              fix_sim=MONO_FIX)
+    apt.stuck = False
+    monkeypatch.setattr(ru, "run", apt.run)
+    st = ru.State(phase="error", error={"code": "unknown", "detail": MONO})
+    assert ru.heal(st) is True
+    fix = apt.ran("-y", "-f", "install")
+    assert fix and any(a.startswith("Acquire::Retries=") for a in fix[0])
+    assert st.phase == "idle" and st.error is None
+
+
+def test_a_download_that_keeps_failing_names_the_package_and_tries_later(paths, journal, monkeypatch):
+    apt = Apt(audit=" firefox-l10n-de\n", fix_sim=MONO_FIX, stuck=True, fix_rc=100)
+    monkeypatch.setattr(ru, "run", apt.run)
+    st = ru.State(phase="idle")
+    assert ru.heal(st) is False
+    assert st.error["code"] == "repair-failed" and st.error["detail"] == "firefox"

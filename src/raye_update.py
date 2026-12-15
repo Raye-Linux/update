@@ -673,7 +673,7 @@ def classify_error(text):
         return "server"
     if re.search(r"dpkg was interrupted|needs to be reinstalled|--fix-broken", t):
         return "interrupted"
-    if re.search(r"unmet dependencies|held broken packages|Unable to correct problems", t):
+    if re.search(r"(?i:unmet dependencies)|held broken packages|Unable to correct problems", t):
         return "broken"
     return "unknown"
 
@@ -2642,7 +2642,10 @@ def heal(state):
         set_error(state, "repair-failed", f"repairing would remove {hit}")
         return False
     if plan:
-        rc, out, err = run([*DISK_FAIR, "apt-get", *APT_OPTS, "-y", "-f", "install"], timeout=None)
+        # what the repair downloads (a package an install never got) is tried
+        # again when a server resets the connection half way
+        rc, out, err = run([*DISK_FAIR, "apt-get", *APT_OPTS, "-o", "Acquire::Retries=8",
+                            "-y", "-f", "install"], timeout=None)
         if rc != 0:
             log(f"raye-update: apt-get -f install: {(out + err)[-400:]}")
             run([*DISK_FAIR, "dpkg", "--configure", "-a",

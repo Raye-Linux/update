@@ -12,6 +12,12 @@ raye-update (1.0.9) resolute; urgency=high
     code, so a bug in it can never keep back its own fix.
   * A version jump takes the packages that replace older ones (dist-upgrade)
     when that removes no protected package and nothing a person installed.
+  * A PC left with broken dependencies (language packs of a newer Firefox
+    than the one installed, its download reset by the server) was told
+    "Something went wrong" at every check: apt's "Unmet dependencies" was
+    not recognised and only dpkg --configure -a was tried. apt's own repair
+    now runs, its downloads are tried again, and a failure names the
+    package.
   * A failed install names the package that failed instead of "Something
     went wrong", and the full error goes to the journal.
 
