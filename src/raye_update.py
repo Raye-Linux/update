@@ -2620,11 +2620,69 @@ def dpkg_needs_repair():
     return bool(_left_to_fix()[0])
 
 
+# Ubuntu's NVIDIA DKMS package builds the driver on the PC for each kernel.
+# The Raye kernel is built with Clang, which DKMS cannot use there, so the
+# build fails and leaves dpkg broken at each update. Raye's prebuilt modules
+# (linux-modules-nvidia-<branch>-raye) provide nvidia-dkms-<branch> for the
+# driver and take its place.
+_NV_DKMS = re.compile(r"^nvidia-dkms-(\d+(?:-server)?(?:-open)?)$")
+
+
+def nvidia_dkms_branch(name):
+    """The driver branch of an NVIDIA DKMS package ("620-open"), or None."""
+    m = _NV_DKMS.match(name)
+    return m.group(1) if m else None
+
+
+def _dpkg_states(pattern):
+    """{package: db:Status-Abbrev} for what dpkg has unpacked or installed."""
+    rc, out, _ = run(["dpkg-query", "-W", "-f=${Package} ${db:Status-Abbrev}\n", pattern],
+                     timeout=120)
+    found = {}
+    for line in (out or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and len(parts[1]) >= 2 and parts[1][1] in "iFUHWt":
+            found[parts[0].split(":", 1)[0]] = parts[1]
+    return found
+
+
+def swap_nvidia_dkms():
+    """Replace NVIDIA's DKMS package with Raye's prebuilt modules on a PC
+    with a Raye kernel. Only when the archive has them for that driver and
+    apt removes nothing else. True when a swap was done."""
+    if not any(_RAYE_IMAGE.match(p) for p in _dpkg_states("linux-image-*")):
+        return False
+    done = False
+    for name in sorted(_dpkg_states("nvidia-dkms-*")):
+        branch = nvidia_dkms_branch(name)
+        if not branch:
+            continue
+        modules = f"linux-modules-nvidia-{branch}-raye"
+        if run(["apt-cache", "show", modules], timeout=120)[0] != 0:
+            log(f"raye-update: {name} cannot build for the Raye kernel and Raye has no {modules}")
+            continue
+        cmd = ["apt-get", *APT_OPTS, "-y", "install", modules, f"{name}-"]
+        rc, sim, err = run([cmd[0], "-s", *cmd[1:]], timeout=600)
+        removed = _REMV.findall(sim or "")
+        if rc != 0 or removed != [name]:
+            log(f"raye-update: {name} stays, the swap to {modules} would remove "
+                f"{', '.join(removed) or 'nothing'}: {((sim or '') + (err or ''))[-300:]}")
+            continue
+        log(f"raye-update: {name} replaced by {modules} (DKMS cannot build for the Raye kernel)")
+        rc, out, err = run([*DISK_FAIR, *cmd], timeout=None)
+        if rc != 0:
+            log(f"raye-update: the swap to {modules} failed: {((out or '') + (err or ''))[-400:]}")
+            continue
+        done = True
+    return done
+
+
 def heal(state):
     """Finish what an earlier update left half way, before anything else.
     True when dpkg and apt are whole again; False with the state saying why.
     Never removes a protected package and never kills dpkg on a timer: a
     slow hard disk takes the time it takes."""
+    swap_nvidia_dkms()
     if not dpkg_needs_repair():
         return True
     log("raye-update: an earlier update was interrupted, repairing it")
@@ -2677,6 +2735,36 @@ def update_myself_first(state, argv=None, execve=None):
         log(f"raye-update: it could not install first, this one carries on: {(out + err)[-400:]}")
         return False
     save_run(state)
+    argv = sys.argv if argv is None else argv
+    (execve or os.execve)(SELF, [SELF, *argv[1:]], {**os.environ, "RAYE_UPDATE_AGAIN": "1"})
+    return True
+
+
+def _policy_versions(name):
+    """(installed, candidate) from apt-cache policy, "" when none."""
+    _, out, _ = run(["apt-cache", "policy", name], timeout=120)
+    got = dict(re.findall(r"^\s*(Installed|Candidate): (\S+)", out or "", re.M))
+    norm = {k: ("" if v == "(none)" else v) for k, v in got.items()}
+    return norm.get("Installed", ""), norm.get("Candidate", "")
+
+
+def rescue_myself(argv=None, execve=None):
+    """A repair that cannot finish (a package whose script fails each time)
+    must not keep back the Raye Update that knows how to fix it: a newer one
+    installs, even if dpkg fails on that other package, and the run starts
+    again on its code. Once per run."""
+    if os.environ.get("RAYE_UPDATE_AGAIN"):
+        return False
+    update_lists()
+    installed, candidate = _policy_versions("raye-update")
+    if not installed or not candidate or not version_newer(candidate, installed):
+        return False
+    log(f"raye-update: the repair failed, Raye Update {candidate} installs first")
+    rc, out, err = run([*DISK_FAIR, "apt-get", *APT_OPTS, "-y", "install", "--only-upgrade",
+                        "raye-update"], timeout=None)
+    if _policy_versions("raye-update")[0] != candidate:
+        log(f"raye-update: Raye Update {candidate} could not install: {((out or '') + (err or ''))[-400:]}")
+        return False
     argv = sys.argv if argv is None else argv
     (execve or os.execve)(SELF, [SELF, *argv[1:]], {**os.environ, "RAYE_UPDATE_AGAIN": "1"})
     return True
@@ -3597,6 +3685,8 @@ def run_auto(state, command, now):
         resume(state)               # the pause is over
     if HEAL and not heal(state):
         save_run(state)
+        if SELF_FIRST:
+            rescue_myself()
         return 1
     state = check(state, now, asked=take_check_asked())
     if SELF_FIRST and state.phase in ("idle", "ready"):
