@@ -3248,6 +3248,20 @@ def disarm(state, link=None, target=None):
         state.phase = "paused" if is_paused(state) else ("ready" if state.readyId else "idle")
 
 
+def disarm_if_empty(state, link=None, target=None):
+    """Nothing left for the start-up (an install in use took the whole set):
+    nothing armed. Left armed, Settings said "Your PC will update when it
+    restarts" restart after restart (1.0.10, VM 176). True when disarmed."""
+    if state.pending or state.firmware or not state.armed:
+        return False
+    with locked():
+        state.readyId = ""
+        disarm(state, link, target)
+        save(state)
+    log("raye-update: nothing is left for the next start, the restart install is cancelled")
+    return True
+
+
 # --- the install at start-up ------------------------------------------------
 
 def dpkg_half_configured():
@@ -3718,6 +3732,8 @@ def refresh_armed(state, now, lists_timeout=3600, download_timeout=None, asked=F
         if state.phase == "error":
             # what is downloaded and still the newest installs at the start
             state.error, state.phase = None, "ready"
+    if disarm_if_empty(state):
+        return state
     newest = {(p["name"], p["to"]) for p in state.pending}
     if newest != {(p["name"], p["to"]) for p in saved.pending}:
         log("raye-update: the update waiting for the next start now has the newest versions")
@@ -3748,7 +3764,9 @@ def _run_auto(state, command, now):
         log("raye-update: the install at start-up was cut short, it is finished now")
         state.armed, state.installAttempts = None, 0
         state.phase, state.installPercent = ("ready" if state.readyId else "idle"), 0
-    if state.phase == "armed":
+    if state.phase == "armed" and disarm_if_empty(state):
+        pass                        # and look for updates below
+    elif state.phase == "armed":
         # the install at the next start takes the newest version, also one
         # that came out after the person chose to restart
         refresh_armed(state, now)
@@ -4201,6 +4219,12 @@ def live_ended():
                 state.armed.pop("afterInstall", None)
                 if state.phase == "installing":
                     state.phase = "armed"
+                if not state.pending and not state.firmware:
+                    # the install in use took everything: the restart asked
+                    # for happens, with nothing armed for it
+                    state.readyId = ""
+                    disarm(state)
+                    log("raye-update: nothing is left for the next start, the restart install is cancelled")
                 save(state)
                 # the PC already stops (that is what stopped the install):
                 # the restart is under way

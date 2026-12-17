@@ -163,7 +163,10 @@ def test_auto_runs_again_once_the_pause_is_over(paths, monkeypatch):
 def test_auto_brings_an_armed_set_to_the_newest_and_keeps_it_armed(paths, monkeypatch):
     """The owner's rule (2026-11-20): a set waiting for the next start is
     replaced by the newest version; it stays armed (test_always_latest.py)."""
-    ru.save(ru.State(phase="armed", readyId="x", armed={"then": "restart", "at": 0}))
+    # an armed set has something in it (an empty one is disarmed: test_armed_empty.py)
+    shell = {"name": "raye-shell", "from": "1.0.17", "to": "1.0.18", "origin": "Raye:2.0/resolute-dev",
+             "kind": "system", "restart": True}
+    ru.save(ru.State(phase="armed", readyId="x", armed={"then": "restart", "at": 0}, pending=[shell], count=1))
     monkeypatch.setattr(ru.os, "geteuid", lambda: 0)
     called = []
 

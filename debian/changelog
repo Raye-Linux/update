@@ -12,6 +12,10 @@ raye-update (1.0.11) resolute; urgency=high
     ask for a restart: /run/reboot-required for Settings, which then shows
     "Restart" instead of "You're up to date", and a "Restart to finish
     updating" notice with a Restart now button.
+  * "Restart now" pressed while an install in use ran, and that install
+    took everything: the PC no longer stays "armed" with nothing to install
+    ("Your PC will update when it restarts" after every restart). A PC
+    already in that state is freed at its next look.
   * Each run writes a short report anyone can copy into a bug report
     (/var/lib/raye-update/diagnostic.txt, or `raye-update diagnostic`). It
     stays on the PC: nothing is sent anywhere.
