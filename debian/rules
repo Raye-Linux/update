@@ -10,7 +10,10 @@ override_dh_auto_test:
 
 override_dh_installsystemd:
 	dh_installsystemd --name=raye-update raye-update.timer
-	dh_installsystemd --name=raye-update --no-enable --no-start raye-update.service
+	# never stopped by an upgrade: Raye Update installs its own new version
+	# from inside this unit, and the stop in the new preinst killed that
+	# apt half way, every run again (1.0.9 to 1.0.11)
+	dh_installsystemd --name=raye-update --no-enable --no-start --no-stop-on-upgrade raye-update.service
 	dh_installsystemd --name=raye-update-restart raye-update-restart.timer
 	dh_installsystemd --name=raye-update-restart --no-enable --no-start raye-update-restart.service
 	dh_installsystemd --name=raye-update-shutdown-screen --no-start raye-update-shutdown-screen.service

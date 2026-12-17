@@ -1,3 +1,16 @@
+raye-update (1.0.12) resolute; urgency=high
+
+  * Raye 2.5: Raye Update installing its own new version no longer kills
+    itself. The new package's preinst stopped raye-update.service, the very
+    unit that ran apt: apt and dpkg died half way, Raye Update was left
+    half-installed and every next run died the same way, showing "An
+    earlier update was interrupted and couldn't be repaired yet" (or stayed
+    on "Checking for updates…"). PCs in that state repair themselves with
+    this version: the repair installs it, and it no longer stops its unit.
+  * Same fixes as 1.0.11 (1.0.11 had the old stop and must not be used).
+
+ -- techoraye <190692880+techoraye@users.noreply.github.com>  Thu, 17 Dec 2026 02:55:00 +0000
+
 raye-update (1.0.11) resolute; urgency=high
 
   * Raye 2.5: another install under way (the Store's daily update, an
