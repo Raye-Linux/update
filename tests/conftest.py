@@ -12,7 +12,7 @@ FIXTURES = os.path.join(HERE, "fixtures")
 
 
 @pytest.fixture(autouse=True)
-def quiet_check(monkeypatch):
+def quiet_check(monkeypatch, tmp_path):
     """apt-get update goes through run() in the tests, like every other apt call."""
     monkeypatch.setattr(ru, "CHECK_PROGRESS", False)
     # the machine running the tests may have a Raye kernel of its own
@@ -24,6 +24,14 @@ def quiet_check(monkeypatch):
     monkeypatch.setattr(ru, "JUMP", False)
     # never the console of the machine running the tests
     monkeypatch.setattr(ru, "TEXT_TTY", os.devnull)
+    # never a timer, a restart flag or a report on the machine running the
+    # tests; the report and the restart question are on in their own tests
+    monkeypatch.setattr(ru, "SYSTEMD_RUN_DIR", str(tmp_path / "no-systemd"))
+    monkeypatch.setattr(ru, "REBOOT_REQUIRED", str(tmp_path / "reboot-required"))
+    monkeypatch.setattr(ru, "REBOOT_PKGS", str(tmp_path / "reboot-required.pkgs"))
+    monkeypatch.setattr(ru, "DIAGNOSTIC", str(tmp_path / "diagnostic.txt"))
+    monkeypatch.setattr(ru, "DIAGNOSE", False)
+    monkeypatch.setattr(ru, "ASK_RESTART", False)
 
 
 def fixture(name):

@@ -8,7 +8,7 @@ libexec=${RAYE_UPDATE_LIBEXEC:-/usr/libexec/raye-update}
 # archive-check only reads /etc: a check that asks for a password is a
 # check nobody runs, so it goes straight through like the status
 case "${1:-status}" in
-    status|progress|archive-check|-h|--help) exec "$libexec" "$@" ;;
+    status|progress|archive-check|diagnostic|-h|--help) exec "$libexec" "$@" ;;
 esac
 # the update channel is read by anyone, changed as root
 if [ "${1:-}" = channel ] && [ "${2:-status}" = status ]; then

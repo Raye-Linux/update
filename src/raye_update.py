@@ -185,6 +185,29 @@ SELF = "/usr/libexec/raye-update"
 # dpkg's own work runs at a normal disk priority: the unit's idle class
 # would leave a repair on a hard disk in use waiting for hours
 DISK_FAIR = ["ionice", "-c2", "-n7"]
+# held by apt and dpkg while they work: while another program holds them,
+# what dpkg's journal and its audit show is an install under way (the
+# Store's daily update, an install in use, apt in a terminal), not one that
+# was cut short (1.0.9 and 1.0.10 took it for one and stopped on
+# "repair-failed", 2026-12-16)
+DPKG_LOCKS = ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock")
+# a run that waited for another install comes back this soon, not with
+# the timer six hours later
+SYSTEMD_RUN_DIR = "/run/systemd/system"
+BUSY_RETRY = 900
+# packages that take effect at a restart, installed while the PC runs (by
+# any tool): the restart is asked for the way Ubuntu does, and Settings
+# shows "Restart" instead of "You're up to date" until the PC restarts
+REBOOT_REQUIRED = "/run/reboot-required"
+REBOOT_PKGS = "/run/reboot-required.pkgs"
+DPKG_INFO = "/var/lib/dpkg/info"
+ASK_RESTART = True
+# a short report a person can copy, written after each run; it stays on
+# the PC (no name, no address, nothing sent)
+DIAGNOSTIC = "/var/lib/raye-update/diagnostic.txt"
+DIAGNOSE = True
+DIAG_PACKAGES = ("raye-update", "raye-settings", "raye-theme", "raye-shell", "raye-system",
+                 "raye-base", "raye-store", "apt", "dpkg")
 # Each Raye kernel version is a package of its own (linux-image-7.0.15-raye)
 # that no meta package points at, so a plain upgrade never sees it: on a PC
 # that has one, the newest is named with the upgrade. Off in the tests.
@@ -1139,7 +1162,35 @@ def channel_command(args):
 
 def is_lock_error(text):
     return bool(re.search(r"Could not get lock|Unable to acquire the dpkg frontend lock|"
-                          r"is held by process", text or ""))
+                          r"is held by process|lock was locked by", text or ""))
+
+
+def dpkg_busy(paths=None):
+    """True while another program holds dpkg's lock: an install is under
+    way. The lock is only looked at, never kept."""
+    for path in paths or DPKG_LOCKS:
+        try:
+            fd = os.open(path, os.O_RDWR)
+        except OSError:
+            continue
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        else:
+            fcntl.lockf(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+    return False
+
+
+def retry_soon():
+    """Look again in BUSY_RETRY seconds: another install held apt."""
+    if not os.path.isdir(SYSTEMD_RUN_DIR):
+        return
+    run(["systemd-run", "--no-block", "--quiet", f"--on-active={BUSY_RETRY}",
+         "--unit=raye-update-retry", "systemctl", "start", "--no-block", "raye-update.service"],
+        timeout=60)
 
 
 def ready_key(pending, firmware):
@@ -2677,11 +2728,25 @@ def swap_nvidia_dkms():
     return done
 
 
+def _busy_now(state, phase):
+    """Another install took dpkg during the repair: not a failure, the next
+    run looks again once it is done."""
+    log("raye-update: another install is under way, the repair waits for it")
+    state.phase = phase if phase not in ("error", "repairing") else "idle"
+    state.error = None
+    save_run(state)
+    return True
+
+
 def heal(state):
     """Finish what an earlier update left half way, before anything else.
-    True when dpkg and apt are whole again; False with the state saying why.
-    Never removes a protected package and never kills dpkg on a timer: a
-    slow hard disk takes the time it takes."""
+    True when dpkg and apt are whole again, or busy with another install
+    (that one is not cut short, it is running); False with the state saying
+    why. Never removes a protected package and never kills dpkg on a timer:
+    a slow hard disk takes the time it takes."""
+    if dpkg_busy():
+        log("raye-update: another install is under way, nothing to repair")
+        return True
     swap_nvidia_dkms()
     if not dpkg_needs_repair():
         return True
@@ -2692,6 +2757,8 @@ def heal(state):
     rc, out, err = run([*DISK_FAIR, "dpkg", "--configure", "-a",
                         "--force-confdef", "--force-confold"], timeout=None)
     if rc != 0:
+        if is_lock_error(out + err) or dpkg_busy():
+            return _busy_now(state, phase)
         log(f"raye-update: dpkg --configure -a: {(out + err)[-400:]}")
     plan, sim = _left_to_fix()
     hit = protected_removed(sim)
@@ -2710,6 +2777,8 @@ def heal(state):
                  "--force-confdef", "--force-confold"], timeout=None)
         sim = (out or "") + (err or "") + sim
     if dpkg_needs_repair():
+        if dpkg_busy() or is_lock_error(sim):
+            return _busy_now(state, phase)
         name = failing_package(sim) or failing_package(run(["dpkg", "--audit"], timeout=600)[1])
         log(f"raye-update: the interrupted update could not be repaired ({name or 'no package named'})")
         set_error(state, "repair-failed", name or sim[-300:])
@@ -3655,6 +3724,18 @@ def refresh_armed(state, now, lists_timeout=3600, download_timeout=None, asked=F
 
 
 def run_auto(state, command, now):
+    if ASK_RESTART:
+        restart_check()
+    rc = _run_auto(state, command, now)
+    after = load()
+    if after.phase == "waiting" and after.waitReason == "busy":
+        retry_soon()
+    if DIAGNOSE:
+        write_diagnostic(after, now)
+    return rc
+
+
+def _run_auto(state, command, now):
     if state.phase == "installing" and state.armed:
         if offline_owner() == "raye":
             return 0                # the install at start-up runs, or runs again at the next start
@@ -3721,6 +3802,151 @@ def run_auto(state, command, now):
     return 0 if state.phase != "error" else 1
 
 
+# --- a restart that is due ------------------------------------------------------
+
+def boot_time(stat="/proc/stat"):
+    """When this start-up began (seconds since 1970)."""
+    with open(stat) as f:
+        for line in f:
+            if line.startswith("btime "):
+                return int(line.split()[1])
+    return 0
+
+
+def _needs_restart(name, source):
+    return bool(OFFLINE_PACKAGES.match(name) or OFFLINE_SOURCES.match(source))
+
+
+def installed_since_boot(info=None, btime=None, installed=None):
+    """Names of the packages that take effect at a restart and were
+    installed or upgraded since this start-up (dpkg rewrites a package's
+    file list each time it unpacks it). With one of them, the rest of the
+    same Raye source counts too."""
+    info = info or DPKG_INFO
+    btime = boot_time() if btime is None else btime
+    installed = dpkg_installed() if installed is None else installed
+    fresh = set()
+    for entry in os.listdir(info):
+        if not entry.endswith(".list"):
+            continue
+        name = entry[:-5].split(":", 1)[0]
+        if name in installed and name not in fresh:
+            try:
+                if os.stat(os.path.join(info, entry)).st_mtime > btime:
+                    fresh.add(name)
+            except OSError:
+                pass
+    names = {n for n in fresh if _needs_restart(n, installed[n][1])}
+    sources = {installed[n][1] for n in names if installed[n][1].startswith("raye")}
+    names |= {n for n in fresh if installed[n][1] in sources}
+    return sorted(names)
+
+
+def ask_for_restart(names, flag=None, pkgs=None):
+    """Ask for a restart the way Ubuntu does (/run/reboot-required and the
+    names in .pkgs), which Raye Settings and the notice read. True when
+    something waits for it."""
+    if not names:
+        return False
+    flag, pkgs = flag or REBOOT_REQUIRED, pkgs or REBOOT_PKGS
+    try:
+        with open(pkgs) as f:
+            have = [line.strip() for line in f if line.strip()]
+    except OSError:
+        have = []
+    more = sorted(n for n in set(names) if n not in have)
+    if more:
+        with open(pkgs + ".new", "w") as f:
+            f.write("".join(n + "\n" for n in have + more))
+        os.replace(pkgs + ".new", pkgs)
+    if more or not os.path.exists(flag):
+        with open(flag + ".new", "w") as f:
+            f.write("*** System restart required ***\n")
+        os.replace(flag + ".new", flag)
+    return True
+
+
+def restart_check():
+    """`restart-check`, after every dpkg run (apt's DPkg::Post-Invoke) and
+    before each look: never fails, never in the way of an install."""
+    try:
+        names = installed_since_boot()
+        if ask_for_restart(names):
+            log("raye-update: installed while the PC runs, a restart starts them: "
+                + ", ".join(names[:12]))
+    except Exception as e:          # noqa: BLE001 - an install must never fail on this
+        try:
+            log(f"raye-update: could not tell whether a restart is due: {e}")
+        except Exception:           # noqa: BLE001
+            pass
+    return 0
+
+
+# --- what a person can copy ---------------------------------------------------
+
+def _when(t):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t)) if t else "never"
+
+
+def diagnostic(state, now=None):
+    """A short report of what Raye Update sees, to copy into a bug report.
+    Nothing in it names the PC or the person."""
+    now = time.time() if now is None else now
+    lines = ["Raye Update diagnostic", f"Written: {_when(now)}", "Versions:"]
+    out = run(["dpkg-query", "-W", "-f=${Package} ${Version}\n", *DIAG_PACKAGES], timeout=60)[1]
+    lines += ["  " + line for line in (out or "").splitlines() if line.strip()]
+    lines.append(f"Channel: {current_channel()}")
+    lines.append(f"Phase: {state.phase}" + (f" ({state.waitReason})" if state.waitReason else ""))
+    if state.error:
+        detail = (state.error.get("detail") or "").strip().splitlines()
+        lines.append(f"Error: {state.error.get('code')}" + (f": {detail[-1][:200]}" if detail else ""))
+    lines.append(f"Last check: {_when(state.lastCheck)}")
+    last = state.lastInstall or {}
+    lines.append(f"Last install: {_when(last.get('time'))}, {last.get('count', 0)} packages, "
+                 f"{'ok' if last.get('ok') else 'failed' if last else '-'}")
+    lines.append(f"Armed: {state.armed.get('then') if state.armed else 'no'}; "
+                 f"start-up install link: {'yes' if os.path.lexists(OFFLINE_LINK) else 'no'}; "
+                 f"tries: {state.installAttempts}")
+    lines.append(f"Pending: {state.count}, downloaded: {'yes' if state.readyId else 'no'}, "
+                 f"restart needed: {'yes' if state.needsRestart else 'no'}")
+    for p in state.pending[:30]:
+        lines.append(f"  {p.get('name')} {p.get('from') or '-'} -> {p.get('to')}"
+                     + (" (restart)" if p.get("restart", True) else ""))
+    if len(state.pending) > 30:
+        lines.append(f"  ... {len(state.pending) - 30} more")
+    lines.append(f"dpkg busy: {'yes' if dpkg_busy() else 'no'}")
+    audit = (run(["dpkg", "--audit"], timeout=120)[1] or "").strip().splitlines()
+    lines.append("dpkg audit: " + ("clean" if not audit else ""))
+    lines += ["  " + line for line in audit[:10]]
+    held = (run(["apt-mark", "showhold"], timeout=60)[1] or "").split()
+    lines.append("Held: " + (", ".join(held) or "none"))
+    try:
+        with open(REBOOT_PKGS) as f:
+            due = [line.strip() for line in f if line.strip()]
+    except OSError:
+        due = []
+    lines.append("Restart due for: " + (", ".join(due[:20]) or "nothing"))
+    lines.append("Recent log:")
+    log_out = run(["journalctl", "-u", "raye-update*", "-n", "25", "--no-pager", "-o", "cat"],
+                  timeout=60)[1]
+    lines += ["  " + line[:300] for line in (log_out or "").splitlines()[-25:]]
+    return "\n".join(lines) + "\n"
+
+
+def write_diagnostic(state, now=None):
+    """The report, readable by anyone, for Settings and a person to copy."""
+    try:
+        text = diagnostic(state, now)
+        os.makedirs(os.path.dirname(DIAGNOSTIC), exist_ok=True)
+        tmp = DIAGNOSTIC + ".new"
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, DIAGNOSTIC)
+    except Exception as e:          # noqa: BLE001 - never in the way of a run
+        log(f"raye-update: the diagnostic could not be written: {e}")
+
+
 def archive_check(args):
     """`raye-update archive-check`: say whether the Raye archive's address and
     key hang together. 0 when they do, 1 when they do not.
@@ -3762,9 +3988,15 @@ def main(argv):
         # only reads /etc, so no root: a check that asks for a password is a
         # check nobody runs
         return archive_check(args)
+    if command == "diagnostic":
+        # for anyone: the state is readable by all, the log needs root
+        sys.stdout.write(diagnostic(load()))
+        return 0
     if os.geteuid() != 0:
         print("raye-update: needs root", file=sys.stderr)
         return 1
+    if command == "restart-check":
+        return restart_check()             # from apt after each dpkg run: no lock, never fails
     if command == "shutdown-screen":
         return shutdown_screen()           # no lock: an "auto" run may hold it
     if command == "auto" and not wait_out_game():

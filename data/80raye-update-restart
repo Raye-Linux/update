@@ -1,0 +1,5 @@
+// Raye Update: after each dpkg run, whatever tool ran it, packages that take
+// effect at a restart (the shell, the theme, Qt, Plasma, the kernel) and
+// came while the PC runs make it ask for a restart (/run/reboot-required),
+// so Settings never says "You're up to date" before that restart.
+DPkg::Post-Invoke { "if [ -x /usr/libexec/raye-update ]; then /usr/libexec/raye-update restart-check >/dev/null 2>&1 || true; fi"; };

@@ -3,6 +3,8 @@ Description=Watch for updates that are ready
 
 [Path]
 PathChanged=/var/lib/raye-update/state.json
+# packages that take effect at a restart, installed while the PC runs
+PathChanged=/run/reboot-required
 
 [Install]
 WantedBy=default.target

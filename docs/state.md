@@ -353,3 +353,15 @@ While `phase` is `downloading`, the user unit `raye-update-progress`
 (started by a path unit on the state file) sends the Unity launcher entry
 signal for `application://org.raye.settings.desktop` with `progress`
 = `downloadedBytes / totalBytes`, and hides it when the download ends.
+
+## Outside the state file
+
+- `/run/reboot-required` and `/run/reboot-required.pkgs` (Ubuntu's own
+  files, gone at the next start): packages that take effect at a restart
+  were installed while the PC runs, by any tool. Raye Update writes them
+  after each dpkg run (apt's `DPkg::Post-Invoke`) and before each look;
+  Settings then shows "Restart", the notifier says "Restart to finish
+  updating".
+- `/var/lib/raye-update/diagnostic.txt`: a short report written after each
+  run, readable by anyone, to copy into a bug report (`raye-update
+  diagnostic` prints it). It never leaves the PC.

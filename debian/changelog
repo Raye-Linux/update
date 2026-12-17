@@ -1,3 +1,23 @@
+raye-update (1.0.11) resolute; urgency=high
+
+  * Raye 2.5: another install under way (the Store's daily update, an
+    install in use, apt in a terminal) is no longer taken for an update
+    cut short. 1.0.9 and 1.0.10 tried to "repair" it, could not get dpkg's
+    lock and stopped on "An earlier update was interrupted and couldn't be
+    repaired yet": nothing downloaded and no restart was ever asked for.
+    Now the look goes on, waits for the other install like any busy apt,
+    and comes back in 15 minutes instead of 6 hours.
+  * Packages that take effect at a restart (the shell, the theme, Qt,
+    Plasma, the kernel), installed while the PC runs by any tool, make it
+    ask for a restart: /run/reboot-required for Settings, which then shows
+    "Restart" instead of "You're up to date", and a "Restart to finish
+    updating" notice with a Restart now button.
+  * Each run writes a short report anyone can copy into a bug report
+    (/var/lib/raye-update/diagnostic.txt, or `raye-update diagnostic`). It
+    stays on the PC: nothing is sent anywhere.
+
+ -- techoraye <190692880+techoraye@users.noreply.github.com>  Thu, 17 Dec 2026 02:30:00 +0000
+
 raye-update (1.0.10) resolute; urgency=high
 
   * Raye 2.1: on a PC with the Raye kernel, NVIDIA's DKMS package is

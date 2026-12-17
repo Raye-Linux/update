@@ -6,12 +6,16 @@ state=${RAYE_UPDATE_STATE:-/var/lib/raye-update/state.json}
 seen=${XDG_STATE_HOME:-$HOME/.local/state}/raye/updates-notified
 seen_waiting=${XDG_STATE_HOME:-$HOME/.local/state}/raye/updates-waiting-notified
 seen_installed=${XDG_STATE_HOME:-$HOME/.local/state}/raye/updates-installed-notified
+seen_reboot=${XDG_STATE_HOME:-$HOME/.local/state}/raye/updates-reboot-notified
+# packages that take effect at a restart, installed while the PC runs
+flag=${RAYE_REBOOT_REQUIRED:-/run/reboot-required}
+boot_id=${RAYE_BOOT_ID:-/proc/sys/kernel/random/boot_id}
 [ -r "$state" ] || exit 0
 
-# one line each: mode ("ready"|"waiting"|"installed"|""), key of the set, how many
-# updates, their names, and waitReason.
-info=$(python3 - "$state" <<'PY' 2>/dev/null
-import hashlib, json, sys
+# one line each: mode ("ready"|"reboot"|"waiting"|"installed"|""), key of the set,
+# how many updates, their names, and waitReason.
+info=$(python3 - "$state" "$flag" "$boot_id" <<'PY' 2>/dev/null
+import hashlib, json, os, sys
 s = json.load(open(sys.argv[1]))
 mode = ""
 key = ""
@@ -22,7 +26,22 @@ if "phase" in s:
     pending = s.get("pending") or []
     fw = s.get("firmware") or []
     last = s.get("lastInstall") or {}
-    if s.get("phase") == "ready" and s.get("needsRestart") is True:
+    phase = s.get("phase")
+    told_by_ready = phase == "ready" and s.get("needsRestart") is True
+    if os.path.exists(sys.argv[2]) and phase not in ("armed", "installing") and not told_by_ready:
+        # installed already: only the restart is left
+        try:
+            names = [l.strip() for l in open(sys.argv[2] + ".pkgs") if l.strip()]
+        except OSError:
+            names = []
+        try:
+            boot = open(sys.argv[3]).read().strip()
+        except OSError:
+            boot = ""
+        mode = "reboot"
+        key = hashlib.sha1((boot + "\n" + "\n".join(sorted(names))).encode()).hexdigest()[:12]
+        count = len(names)
+    elif told_by_ready:
         wait = [p for p in pending if p.get("restart", True)]
         names = [p.get("name", "") for p in wait] + [f.get("device", "") for f in fw]
         if names:
@@ -66,6 +85,55 @@ count=$(printf '%s\n' "$info" | sed -n 3p)
 names=$(printf '%s\n' "$info" | sed -n 4p)
 reason=$(printf '%s\n' "$info" | sed -n 5p)
 [ -n "$mode" ] && [ -n "$ready" ] || exit 0
+
+if [ "$mode" = reboot ]; then
+    [ "$(cat "$seen_reboot" 2>/dev/null)" = "$ready" ] && exit 0
+    mkdir -p "$(dirname "$seen_reboot")"
+    echo "$ready" > "$seen_reboot"
+    lang=${LANGUAGE:-${LANG:-}}
+    lang=${lang%%:*}
+    case "$lang" in
+        fr*) title="Redémarrez pour terminer la mise à jour"
+             body="Des mises à jour ont été installées. Elles prennent effet au redémarrage."
+             [ -n "$names" ] && body="$body
+Redémarrage requis : $names"
+             now="Redémarrer maintenant"; later="Plus tard" ;;
+        es*) title="Reinicia para terminar de actualizar"
+             body="Se instalaron actualizaciones. Se aplican al reiniciar."
+             [ -n "$names" ] && body="$body
+Reinicio necesario: $names"
+             now="Reiniciar ahora"; later="Más tarde" ;;
+        de*) title="Neu starten, um das Update abzuschließen"
+             body="Updates wurden installiert. Sie werden beim Neustart wirksam."
+             [ -n "$names" ] && body="$body
+Neustart erforderlich: $names"
+             now="Jetzt neu starten"; later="Später" ;;
+        pt*) title="Reinicie para concluir a atualização"
+             body="Atualizações foram instaladas. Elas entram em vigor ao reiniciar."
+             [ -n "$names" ] && body="$body
+Reinicialização necessária: $names"
+             now="Reiniciar agora"; later="Mais tarde" ;;
+        it*) title="Riavvia per completare l'aggiornamento"
+             body="Gli aggiornamenti sono stati installati. Avranno effetto al riavvio."
+             [ -n "$names" ] && body="$body
+Riavvio necessario: $names"
+             now="Riavvia ora"; later="Più tardi" ;;
+        *)   title="Restart to finish updating"
+             body="Updates were installed. They take effect when the PC restarts."
+             [ -n "$names" ] && body="$body
+Restart required: $names"
+             now="Restart now"; later="Later" ;;
+    esac
+    answer=$(notify-send --app-name="Raye Update" --icon=system-software-update \
+        --action=restart="$now" --action=later="$later" --wait "$title" "$body")
+    if [ "$answer" = restart ]; then
+        # nothing to arm: the updates are in, the restart starts them
+        busctl --user call org.kde.Shutdown /Shutdown org.kde.Shutdown logoutAndReboot ||
+            busctl call org.freedesktop.login1 /org/freedesktop/login1 \
+                org.freedesktop.login1.Manager Reboot b true
+    fi
+    exit 0
+fi
 
 if [ "$mode" = installed ]; then
     [ "$(cat "$seen_installed" 2>/dev/null)" = "$ready" ] && exit 0
