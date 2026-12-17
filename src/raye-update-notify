@@ -28,20 +28,7 @@ if "phase" in s:
     last = s.get("lastInstall") or {}
     phase = s.get("phase")
     told_by_ready = phase == "ready" and s.get("needsRestart") is True
-    if os.path.exists(sys.argv[2]) and phase not in ("armed", "installing") and not told_by_ready:
-        # installed already: only the restart is left
-        try:
-            names = [l.strip() for l in open(sys.argv[2] + ".pkgs") if l.strip()]
-        except OSError:
-            names = []
-        try:
-            boot = open(sys.argv[3]).read().strip()
-        except OSError:
-            boot = ""
-        mode = "reboot"
-        key = hashlib.sha1((boot + "\n" + "\n".join(sorted(names))).encode()).hexdigest()[:12]
-        count = len(names)
-    elif told_by_ready:
+    if told_by_ready:
         wait = [p for p in pending if p.get("restart", True)]
         names = [p.get("name", "") for p in wait] + [f.get("device", "") for f in fw]
         if names:
@@ -67,6 +54,21 @@ if "phase" in s:
             key = str(int(float(ts)))
             count = inst_count
             names = inst_pkgs
+    # installed already, only the restart is left: told when nothing
+    # else is (the notices above say more, and the "installed" one less)
+    if mode in ("", "installed") and os.path.exists(sys.argv[2]) \
+            and phase not in ("armed", "installing"):
+        try:
+            names = [l.strip() for l in open(sys.argv[2] + ".pkgs") if l.strip()]
+        except OSError:
+            names = []
+        try:
+            boot = open(sys.argv[3]).read().strip()
+        except OSError:
+            boot = ""
+        mode = "reboot"
+        key = hashlib.sha1((boot + "\n" + "\n".join(sorted(names))).encode()).hexdigest()[:12]
+        count = len(names)
 else:
     if s.get("state") == "ready" and s.get("ready_id"):
         mode = "ready"

@@ -39,27 +39,28 @@ Version: 4:6.6.7-0ubuntu1
 """
 
 
-def dpkg_tree(tmp_path, fresh, old, btime):
-    info = tmp_path / "info"
-    info.mkdir()
+def dpkg_log(tmp_path, lines):
     status = tmp_path / "status"
     status.write_text(STATUS)
-    for name in fresh:
-        p = info / f"{name}.list"
-        p.write_text("")
-        os.utime(p, (btime + 60, btime + 60))
-    for name in old:
-        p = info / f"{name}.list"
-        p.write_text("")
-        os.utime(p, (btime - 60, btime - 60))
-    return str(info), str(status)
+    log = tmp_path / "dpkg.log"
+    log.write_text("".join(line + "\n" for line in lines))
+    return str(log), str(status)
+
+
+SINCE = __import__("time").mktime(__import__("time").strptime("2026-12-16 20:00:00", "%Y-%m-%d %H:%M:%S"))
+LOG = [
+    "2026-12-16 19:58:00 upgrade kwin-wayland:amd64 4:6.6.6-0ubuntu1 4:6.6.7-0ubuntu1",
+    "2026-12-16 19:58:01 upgrade raye-icon-theme:all 1.0.17 1.0.18",
+    "2026-12-16 20:05:00 upgrade raye-shell:amd64 1.0.17 1.0.18",
+    "2026-12-16 20:05:01 status installed raye-shell:amd64 1.0.18",
+    "2026-12-16 20:05:02 upgrade libqt6core6t64:amd64 6.10.1-1 6.10.2-1build1",
+    "2026-12-16 20:05:03 upgrade firefox:amd64 161.0 162.0",
+]
 
 
 def test_what_needs_a_restart_and_came_since_the_start_is_found(tmp_path):
-    btime = 1_797_000_000
-    info, status = dpkg_tree(tmp_path, fresh=["raye-shell", "libqt6core6t64:amd64", "firefox"],
-                             old=["kwin-wayland", "raye-icon-theme"], btime=btime)
-    names = ru.installed_since_boot(info=info, btime=btime, installed=ru.dpkg_installed(status))
+    log, status = dpkg_log(tmp_path, LOG)
+    names = ru.installed_since_boot(log=log, since=SINCE, installed=ru.dpkg_installed(status))
     # firefox restarts on its own; kwin and the icons are from before the start
     assert names == ["libqt6core6t64", "raye-shell"]
 
@@ -67,16 +68,55 @@ def test_what_needs_a_restart_and_came_since_the_start_is_found(tmp_path):
 def test_a_whole_raye_source_counts_with_its_shell(tmp_path):
     """The icon theme alone is no reason; with the shell of the same source
     it is part of what the restart finishes."""
-    btime = 1_797_000_000
-    info, status = dpkg_tree(tmp_path, fresh=["raye-icon-theme", "raye-shell"], old=[], btime=btime)
-    names = ru.installed_since_boot(info=info, btime=btime, installed=ru.dpkg_installed(status))
+    log, status = dpkg_log(tmp_path, ["2026-12-16 20:05:00 upgrade raye-icon-theme:all 1.0.17 1.0.18",
+                                      "2026-12-16 20:05:01 upgrade raye-shell:amd64 1.0.17 1.0.18"])
+    names = ru.installed_since_boot(log=log, since=SINCE, installed=ru.dpkg_installed(status))
     assert names == ["raye-icon-theme", "raye-shell"]
 
 
+def test_a_first_install_replaces_nothing_that_runs(tmp_path):
+    """A Store app that brings a new Qt or KDE library: nothing loaded changed."""
+    log, status = dpkg_log(tmp_path, ["2026-12-16 20:05:00 install libqt6core6t64:amd64 <none> 6.10.2-1build1",
+                                      "2026-12-16 20:05:01 status installed libqt6core6t64:amd64 6.10.2-1build1"])
+    assert ru.installed_since_boot(log=log, since=SINCE, installed=ru.dpkg_installed(status)) == []
+
+
 def test_nothing_since_the_start(tmp_path):
-    btime = 1_797_000_000
-    info, status = dpkg_tree(tmp_path, fresh=["firefox"], old=["raye-shell"], btime=btime)
-    assert ru.installed_since_boot(info=info, btime=btime, installed=ru.dpkg_installed(status)) == []
+    log, status = dpkg_log(tmp_path, LOG[:2])
+    assert ru.installed_since_boot(log=log, since=SINCE, installed=ru.dpkg_installed(status)) == []
+
+
+def test_no_log_no_restart(tmp_path):
+    assert ru.installed_since_boot(log=str(tmp_path / "none"), since=SINCE, installed={}) == []
+
+
+def test_the_start_up_install_that_went_on_to_the_desktop_counts_as_the_restart(tmp_path, monkeypatch):
+    """The session starts on the new files: no restart is asked right after
+    signing in."""
+    done = tmp_path / "startup-install-done"
+    flag, pkgs = tmp_path / "reboot-required", tmp_path / "reboot-required.pkgs"
+    flag.write_text("x\n")
+    pkgs.write_text("raye-shell\n")
+    monkeypatch.setattr(ru, "STARTUP_DONE", str(done))
+    monkeypatch.setattr(ru, "REBOOT_REQUIRED", str(flag))
+    monkeypatch.setattr(ru, "REBOOT_PKGS", str(pkgs))
+    ru.startup_install_done(now=SINCE + 600)
+    assert not flag.exists() and not pkgs.exists()
+    monkeypatch.setattr(ru, "boot_time", lambda stat="/proc/stat": SINCE - 60)
+    assert ru.restart_since() == SINCE + 600
+
+
+def test_the_hook_says_nothing_during_the_start_up_install(monkeypatch):
+    monkeypatch.setenv("RAYE_STARTUP_INSTALL", "1")
+    monkeypatch.setattr(ru, "installed_since_boot", lambda: __import__("pytest").fail("not during it"))
+    assert ru.restart_check() == 0
+
+
+def test_the_hook_says_nothing_in_a_chroot(monkeypatch):
+    monkeypatch.delenv("RAYE_STARTUP_INSTALL", raising=False)
+    monkeypatch.setattr(ru, "in_chroot", lambda: True)
+    monkeypatch.setattr(ru, "installed_since_boot", lambda: __import__("pytest").fail("not in a chroot"))
+    assert ru.restart_check() == 0
 
 
 def test_boot_time_is_read(tmp_path):
@@ -99,6 +139,8 @@ def test_restart_check_writes_the_flag(monkeypatch, tmp_path):
     monkeypatch.setattr(ru, "REBOOT_REQUIRED", str(flag))
     monkeypatch.setattr(ru, "REBOOT_PKGS", str(pkgs))
     monkeypatch.setattr(ru, "installed_since_boot", lambda: ["raye-shell"])
+    monkeypatch.setattr(ru, "in_chroot", lambda: False)
+    monkeypatch.delenv("RAYE_STARTUP_INSTALL", raising=False)
     assert ru.restart_check() == 0
     assert flag.exists() and pkgs.read_text() == "raye-shell\n"
 
@@ -107,6 +149,8 @@ def test_restart_check_never_fails(monkeypatch):
     def boom():
         raise OSError("no dpkg")
     monkeypatch.setattr(ru, "installed_since_boot", boom)
+    monkeypatch.setattr(ru, "in_chroot", lambda: False)
+    monkeypatch.delenv("RAYE_STARTUP_INSTALL", raising=False)
     assert ru.restart_check() == 0
 
 
@@ -193,6 +237,26 @@ def test_no_flag_no_notice(tmp_path):
 def test_a_set_armed_for_the_restart_is_not_told_twice(tmp_path):
     armed = dict(IDLE, phase="armed", armed={"then": "restart", "at": 0})
     assert run_notify(tmp_path, armed, ["raye-shell"]) is None
+
+
+def test_other_notices_come_first(tmp_path):
+    """Updates ready (or waiting) are told as before, the flag set by
+    Ubuntu or anyone does not hide them."""
+    ready = {"version": 2, "phase": "ready", "needsRestart": False, "readyId": "k",
+             "pending": [{"name": "firefox", "to": "162", "restart": False}]}
+    waiting = {"version": 2, "phase": "waiting", "waitReason": "metered",
+               "pending": [{"name": "firefox", "to": "162", "restart": False}]}
+    out = run_notify(tmp_path, waiting, ["raye-shell"])
+    assert "waiting to download" in out
+    assert run_notify(tmp_path, dict(ready, needsRestart=True,
+                      pending=[{"name": "raye-shell", "to": "1.0.18", "restart": True}]),
+                      ["raye-shell"]).count("Updates are ready") == 1
+
+
+def test_installed_and_restart_due_say_restart(tmp_path):
+    done = {"version": 2, "phase": "idle", "pending": [],
+            "lastInstall": {"time": 1797470215, "count": 4, "ok": True}}
+    assert "Restart to finish updating" in run_notify(tmp_path, done, ["raye-shell"])
 
 
 def test_the_watch_follows_the_flag():

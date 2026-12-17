@@ -30,6 +30,7 @@ def quiet_check(monkeypatch, tmp_path):
     monkeypatch.setattr(ru, "REBOOT_REQUIRED", str(tmp_path / "reboot-required"))
     monkeypatch.setattr(ru, "REBOOT_PKGS", str(tmp_path / "reboot-required.pkgs"))
     monkeypatch.setattr(ru, "DIAGNOSTIC", str(tmp_path / "diagnostic.txt"))
+    monkeypatch.setattr(ru, "STARTUP_DONE", str(tmp_path / "startup-install-done"))
     monkeypatch.setattr(ru, "DIAGNOSE", False)
     monkeypatch.setattr(ru, "ASK_RESTART", False)
 

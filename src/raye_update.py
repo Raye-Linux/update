@@ -200,7 +200,10 @@ BUSY_RETRY = 900
 # shows "Restart" instead of "You're up to date" until the PC restarts
 REBOOT_REQUIRED = "/run/reboot-required"
 REBOOT_PKGS = "/run/reboot-required.pkgs"
-DPKG_INFO = "/var/lib/dpkg/info"
+DPKG_LOG = "/var/log/dpkg.log"
+# written when the start-up install went on to the desktop: the session
+# started on what it installed, that counts as the restart
+STARTUP_DONE = "/run/raye-update/startup-install-done"
 ASK_RESTART = True
 # a short report a person can copy, written after each run; it stays on
 # the PC (no name, no address, nothing sent)
@@ -3817,28 +3820,70 @@ def _needs_restart(name, source):
     return bool(OFFLINE_PACKAGES.match(name) or OFFLINE_SOURCES.match(source))
 
 
-def installed_since_boot(info=None, btime=None, installed=None):
-    """Names of the packages that take effect at a restart and were
-    installed or upgraded since this start-up (dpkg rewrites a package's
-    file list each time it unpacks it). With one of them, the rest of the
-    same Raye source counts too."""
-    info = info or DPKG_INFO
-    btime = boot_time() if btime is None else btime
+def in_chroot():
+    """True in a chroot (an image or package build): its /proc and /run are
+    the host's, nothing there is about this system."""
+    try:
+        return os.stat("/") != os.stat("/proc/1/root/.")
+    except OSError:
+        return False
+
+
+def restart_since():
+    """Since when an upgrade needs a restart: this start-up, or the end of
+    the start-up install that went on to the desktop."""
+    since = boot_time()
+    try:
+        since = max(since, os.stat(STARTUP_DONE).st_mtime)
+    except OSError:
+        pass
+    return since
+
+
+def startup_install_done(now=None):
+    """The start-up install goes on to the desktop: what it installed is in
+    use from the start of the session, nothing asks for a restart."""
+    for path in (REBOOT_REQUIRED, REBOOT_PKGS):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    try:
+        os.makedirs(os.path.dirname(STARTUP_DONE), exist_ok=True)
+        with open(STARTUP_DONE, "w") as f:
+            f.write(f"{time.time() if now is None else now:.0f}\n")
+        if now is not None:
+            os.utime(STARTUP_DONE, (now, now))
+    except OSError:
+        pass
+
+
+def installed_since_boot(log=None, since=None, installed=None):
+    """Names of the packages that take effect at a restart and that dpkg
+    upgraded since `since` (dpkg's log: a first install replaces nothing in
+    use and is not counted). With one of them, the rest of the same Raye
+    source counts too."""
+    since = restart_since() if since is None else since
     installed = dpkg_installed() if installed is None else installed
-    fresh = set()
-    for entry in os.listdir(info):
-        if not entry.endswith(".list"):
-            continue
-        name = entry[:-5].split(":", 1)[0]
-        if name in installed and name not in fresh:
-            try:
-                if os.stat(os.path.join(info, entry)).st_mtime > btime:
-                    fresh.add(name)
-            except OSError:
-                pass
-    names = {n for n in fresh if _needs_restart(n, installed[n][1])}
+    upgraded = set()
+    try:
+        with open(log or DPKG_LOG, errors="replace") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 6 or parts[2] != "upgrade" or parts[4] == "<none>":
+                    continue
+                try:
+                    when = time.mktime(time.strptime(parts[0] + " " + parts[1], "%Y-%m-%d %H:%M:%S"))
+                except ValueError:
+                    continue
+                if when >= since:
+                    upgraded.add(parts[3].split(":", 1)[0])
+    except OSError:
+        return []
+    upgraded &= set(installed)
+    names = {n for n in upgraded if _needs_restart(n, installed[n][1])}
     sources = {installed[n][1] for n in names if installed[n][1].startswith("raye")}
-    names |= {n for n in fresh if installed[n][1] in sources}
+    names |= {n for n in upgraded if installed[n][1] in sources}
     return sorted(names)
 
 
@@ -3868,8 +3913,14 @@ def ask_for_restart(names, flag=None, pkgs=None):
 
 def restart_check():
     """`restart-check`, after every dpkg run (apt's DPkg::Post-Invoke) and
-    before each look: never fails, never in the way of an install."""
+    before each look: never fails, never in the way of an install. Quiet
+    during the start-up install (the PC restarts or the session starts on
+    what it installs) and in a chroot."""
+    if os.environ.get("RAYE_STARTUP_INSTALL"):
+        return 0
     try:
+        if in_chroot():
+            return 0
         names = installed_since_boot()
         if ask_for_restart(names):
             log("raye-update: installed while the PC runs, a restart starts them: "
@@ -3914,7 +3965,8 @@ def diagnostic(state, now=None):
                      + (" (restart)" if p.get("restart", True) else ""))
     if len(state.pending) > 30:
         lines.append(f"  ... {len(state.pending) - 30} more")
-    lines.append(f"dpkg busy: {'yes' if dpkg_busy() else 'no'}")
+    busy = "unknown (not root)" if os.geteuid() != 0 else "yes" if dpkg_busy() else "no"
+    lines.append(f"dpkg busy: {busy}")
     audit = (run(["dpkg", "--audit"], timeout=120)[1] or "").strip().splitlines()
     lines.append("dpkg audit: " + ("clean" if not audit else ""))
     lines += ["  " + line for line in audit[:10]]
@@ -4238,8 +4290,11 @@ def run_command(command, args, state, now):
         restart_soon()
         return 0
     if command == "install-offline":
+        # apt's hook asks nothing while this runs (restart_check)
+        os.environ["RAYE_STARTUP_INSTALL"] = "1"
         then = install_offline(state)
         if then == "continue":
+            startup_install_done()
             # one restart, as on Windows: nothing the next start reads has
             # changed, so the start-up goes on to the sign-in screen
             if not continue_boot():
