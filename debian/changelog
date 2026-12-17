@@ -1,3 +1,15 @@
+raye-update (1.0.13) resolute; urgency=high
+
+  * Raye 2.5: app updates belong to the Store. Raye Update lists and
+    installs system packages only: a package from a maker's own repository
+    (ChatGPT, TeamViewer...) or a .deb the Store installs (its extras.json)
+    is left out of the list, held back in every apt run of Raye Update, and
+    handed to the Store in state.json ("storeApps"). An app already queued
+    by an older version is taken out cleanly. Firefox, Raye's browser from
+    Mozilla's repository, stays a system update.
+
+ -- techoraye <190692880+techoraye@users.noreply.github.com>  Thu, 17 Dec 2026 05:10:00 +0000
+
 raye-update (1.0.12) resolute; urgency=high
 
   * Raye 2.5: Raye Update installing its own new version no longer kills

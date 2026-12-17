@@ -32,6 +32,10 @@ def quiet_check(monkeypatch, tmp_path):
     monkeypatch.setattr(ru, "DIAGNOSTIC", str(tmp_path / "diagnostic.txt"))
     monkeypatch.setattr(ru, "STARTUP_DONE", str(tmp_path / "startup-install-done"))
     monkeypatch.setattr(ru, "DIAGNOSE", False)
+    # the Store's list of the machine running the tests is not read, nothing held
+    monkeypatch.setattr(ru, "STORE_EXTRAS", str(tmp_path / "no-extras.json"))
+    monkeypatch.setattr(ru, "_HELD", [])
+    monkeypatch.setattr(ru, "_HELD_NAMES", [])
     monkeypatch.setattr(ru, "ASK_RESTART", False)
 
 

@@ -354,6 +354,14 @@ While `phase` is `downloading`, the user unit `raye-update-progress`
 signal for `application://org.raye.settings.desktop` with `progress`
 = `downloadedBytes / totalBytes`, and hides it when the download ends.
 
+`storeApps` (list, default `[]`, added in 1.0.13): the app updates Raye
+Update leaves to the Store, one object per package: `name`, `from`, `to`,
+`origin`. An app is a package from a maker's own repository (kind `app`,
+Firefox from Mozilla's repository excepted) or a package the Store installs
+from its `extras.json`. Raye Update never lists, downloads or installs them
+(they are held at their installed version in its apt runs); the Store shows
+them and installs them itself.
+
 ## Outside the state file
 
 - `/run/reboot-required` and `/run/reboot-required.pkgs` (Ubuntu's own

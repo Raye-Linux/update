@@ -209,6 +209,15 @@ ASK_RESTART = True
 # the PC (no name, no address, nothing sent)
 DIAGNOSTIC = "/var/lib/raye-update/diagnostic.txt"
 DIAGNOSE = True
+# Apps belong to the Store (owner, 2026-12-17): a package from a maker's own
+# repository (kind "app"), or a .deb the Store installs (its extras.json),
+# is left out of Raye Update's list, held back in its apt runs, and handed
+# to the Store in state.json (storeApps). Firefox, Raye's browser from
+# Mozilla's repository, stays a system update.
+STORE_EXTRAS = "/usr/share/raye-store/extras.json"
+APT_PREFERENCES = "/etc/apt/preferences"
+SYSTEM_APPS = re.compile(r"^firefox(-l10n-.+|-locale-.+)?$")
+_HELD = []                    # apt options that hold the Store's apps in this run
 DIAG_PACKAGES = ("raye-update", "raye-settings", "raye-theme", "raye-shell", "raye-system",
                  "raye-base", "raye-store", "apt", "dpkg")
 # Each Raye kernel version is a package of its own (linux-image-7.0.15-raye)
@@ -268,6 +277,7 @@ class State:
     checkPercent: int = 0         # while the lists of updates are read
     bytesPerSecond: int = 0       # while downloading
     secondsLeft: int = 0          # while downloading, 0 when it cannot be told
+    storeApps: list = field(default_factory=list)   # [{"name", "from", "to", "origin"}]: the Store's
 
 
 # --- the state file ---------------------------------------------------------
@@ -433,6 +443,10 @@ def validate(d):
     # derived, and added with brokenSources: a file without it was written by
     # a client that only ever had the all-clear case, so its absence means
     # "everything was checked" and must not throw the file away
+    if "storeApps" in d and (not _is(d["storeApps"], list) or not all(
+            isinstance(a, dict) and all(_is(a.get(k, ""), str) for k in ("name", "from", "to", "origin"))
+            for a in d["storeApps"])):
+        bad.append("storeApps: bad value")
     if "installPercent" in d and (not _is(d["installPercent"], int)
                                   or not 0 <= d["installPercent"] <= 100):
         bad.append("installPercent: bad value")
@@ -597,7 +611,7 @@ def raye_kernel_followups():
     followups = kernel_followups(images, _installed("linux-headers-*-raye"), available)
     # one that cannot install (not all published yet) would fail the whole
     # upgrade: it waits for the next check instead
-    if followups and run(["apt-get", "-s", *APT_OPTS, "install", *followups])[0] != 0:
+    if followups and run(["apt-get", "-s", *apt_opts(), "install", *followups])[0] != 0:
         log(f"raye-update: {' '.join(followups)} cannot install yet, it waits")
         return []
     return followups
@@ -616,7 +630,7 @@ def upgrade_verb():
         return UPGRADE
     if "verb" not in _VERB:
         _VERB["verb"] = UPGRADE
-        rc, out, _ = run(["apt-get", "-s", *APT_OPTS, *FULL_UPGRADE], timeout=600)
+        rc, out, _ = run(["apt-get", "-s", *apt_opts(), *FULL_UPGRADE], timeout=600)
         gone = parse_removals(out) if rc == 0 else None
         if gone is not None:
             hit = protected_removed(out)
@@ -1168,6 +1182,104 @@ def is_lock_error(text):
                           r"is held by process|lock was locked by", text or ""))
 
 
+def store_owned_names(path=None):
+    """The packages the Store installs itself (its extras.json). A missing
+    or broken file means none."""
+    try:
+        with open(path or STORE_EXTRAS) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    apps = data.get("apps") if isinstance(data, dict) else None
+    if not isinstance(apps, list):
+        return set()
+    return {a["package"] for a in apps
+            if isinstance(a, dict) and isinstance(a.get("package"), str) and a["package"]}
+
+
+def is_store_app(p, owned):
+    """An update the Store handles, not Raye Update."""
+    name = p.get("name", "").split(":", 1)[0]
+    if name in owned:
+        return True
+    if p.get("kind") != "app":
+        return False
+    return not (SYSTEM_APPS.match(name) and "mozilla" in p.get("origin", ""))
+
+
+def _store_entry(p):
+    return {"name": p.get("name", ""), "from": p.get("from", ""), "to": p.get("to", ""),
+            "origin": p.get("origin", "")}
+
+
+def hold_text():
+    """apt preferences that keep the Store's apps at their installed version."""
+    installed = dpkg_installed()
+    names = {a["name"].split(":", 1)[0] for a in load_held_names()} | store_owned_names()
+    text = ""
+    for name in sorted(names):
+        mine = installed.get(name)
+        if mine:
+            text += f"Package: {name}\nPin: version {mine[0]}\nPin-Priority: 1001\n\n"
+    return text
+
+
+_HELD_NAMES = []
+
+
+def load_held_names():
+    return list(_HELD_NAMES)
+
+
+def hold_store_apps(state):
+    """Hold the Store's apps in every apt run of Raye Update from now on
+    (not in the Store's own: the file is passed to ours only)."""
+    _HELD_NAMES[:] = [a for a in state.storeApps if isinstance(a, dict) and a.get("name")]
+    text = hold_text()
+    if not text:
+        _HELD[:] = []
+        return
+    try:
+        with open(APT_PREFERENCES) as f:
+            base = f.read().rstrip("\n") + "\n\n"
+    except OSError:
+        base = ""
+    try:
+        os.makedirs(PINS_DIR, mode=0o755, exist_ok=True)
+        path = os.path.join(PINS_DIR, "store-apps")
+        with open(path + ".new", "w") as f:
+            f.write(base + text)
+        os.replace(path + ".new", path)
+    except OSError as e:
+        log(f"raye-update: the Store's apps could not be held back: {e}")
+        _HELD[:] = []
+        return
+    _HELD[:] = ["-o", f"Dir::Etc::Preferences={path}"]
+
+
+def apt_opts():
+    """apt's options for Raye Update's runs: the Store's apps held back."""
+    return [*APT_OPTS, *_HELD]
+
+
+def drop_store_apps(state):
+    """Hand the Store's apps over: out of `pending` (a set queued by an older
+    Raye Update included), into storeApps. True when something moved."""
+    owned = store_owned_names()
+    apps = [p for p in state.pending if is_store_app(p, owned)]
+    if not apps:
+        return False
+    names = {p["name"] for p in apps}
+    state.pending = [p for p in state.pending if p["name"] not in names]
+    state.count = len(state.pending)
+    have = {a["name"] for a in state.storeApps}
+    state.storeApps = [*state.storeApps, *(_store_entry(p) for p in apps if p["name"] not in have)]
+    if state.readyId:
+        state.readyId = ready_key(state.pending, state.firmware)
+        state.needsRestart = restart_left(state) if state.readyId else False
+    return True
+
+
 def dpkg_busy(paths=None):
     """True while another program holds dpkg's lock: an install is under
     way. The lock is only looked at, never kept."""
@@ -1693,7 +1805,7 @@ def power(then):
 def update_lists(on_percent=None, timeout=3600):
     """apt-get update: (returncode, stdout, stderr). With on_percent, the
     percentage apt reports goes to it as the lists come in."""
-    cmd = ["apt-get", "update", *APT_OPTS]
+    cmd = ["apt-get", "update", *apt_opts()]
     _VERB.clear()
     if on_percent is None:
         return run(cmd, timeout=timeout)
@@ -1735,6 +1847,7 @@ def list_updates(on_percent=None, timeout=3600):
         # no repository explains this: let it be seen rather than waved
         # through because the simulation happens to answer
         return None, broken, err or out
+    # without the Store's apps held: the look finds their updates too, for storeApps
     rc, out, err = run(["apt-get", "-s", *APT_OPTS, *upgrade_args()])
     if rc != 0:
         return None, broken, err or out
@@ -1861,13 +1974,13 @@ def remove_obsolete():
     if not args:
         return False
     allowed = {n for e in OBSOLETE for n in e["remove"]}
-    rc, out, err = run(["apt-get", "-s", *APT_OPTS, "--no-download", "install", *args])
+    rc, out, err = run(["apt-get", "-s", *apt_opts(), "--no-download", "install", *args])
     removals = parse_removals(out or "")
     if rc != 0 or not set(removals) <= allowed:
         log("raye-update: left the old packages alone, apt would remove more: %s"
             % " ".join(sorted(set(removals) - allowed) or [(err or out or "")[-200:]]))
         return False
-    rc, out, err = run(["apt-get", *APT_OPTS, "-y", "--no-download", "install", *args])
+    rc, out, err = run(["apt-get", *apt_opts(), "-y", "--no-download", "install", *args])
     if rc != 0:
         log("raye-update: could not remove the old packages: %s" % (out + err)[-400:])
         return False
@@ -1926,7 +2039,7 @@ def swap_left_over(swap=True):
     args = obsolete_plan()
     if not args:
         return False
-    run(["apt-get", *APT_OPTS, "-y", "-d", "install", *args])
+    run(["apt-get", *apt_opts(), "-y", "-d", "install", *args])
     if not swap or old_wine_running():
         return False
     return remove_obsolete()
@@ -1935,21 +2048,21 @@ def swap_left_over(swap=True):
 def bytes_to_download():
     # the same options as the simulation: a phased update counted here and
     # left out there would be "still to download" forever
-    rc, out, _ = run(["apt-get", "--print-uris", *APT_OPTS, "-qq", *upgrade_args()])
+    rc, out, _ = run(["apt-get", "--print-uris", *apt_opts(), "-qq", *upgrade_args()])
     return parse_print_uris(out) if rc == 0 else 0
 
 
 def cached_set_plan():
     """What apt would install at start-up from what is downloaded. The
     lists may have been read again since the pending set was saved."""
-    rc, out, _ = run(["apt-get", "-s", *APT_OPTS, *FROM_CACHE, *upgrade_args()])
+    rc, out, _ = run(["apt-get", "-s", *apt_opts(), *FROM_CACHE, *upgrade_args()])
     return parse_simulation(out) if rc == 0 else []
 
 
 def cached_set(pending):
     """The entries of `pending` apt can install from what is downloaded,
     None when apt cannot say."""
-    rc, out, _ = run(["apt-get", "-s", *APT_OPTS, *FROM_CACHE, *upgrade_args()])
+    rc, out, _ = run(["apt-get", "-s", *apt_opts(), *FROM_CACHE, *upgrade_args()])
     if rc != 0:
         return None
     have = {(p["name"], p["to"]) for p in parse_simulation(out)}
@@ -2180,6 +2293,10 @@ def check(state, now=None, lists_timeout=3600, firmware=True, asked=False):
         else:
             set_error(state, classify_error(err), err)
         return state
+    owned = store_owned_names()
+    state.storeApps = [_store_entry(p) for p in pending if is_store_app(p, owned)]
+    pending = [p for p in pending if not is_store_app(p, owned)]
+    hold_store_apps(state)
     firmware = list_firmware() if firmware else state.firmware
     key = settle(state, pending, firmware)
     if not key:
@@ -2237,7 +2354,7 @@ def download(state, gaming=None, asked=False, timeout=None):
     swap = obsolete_plan({p["name"].split(":", 1)[0] for p in state.pending})
     if swap:
         # what replaces the old packages, ready for the offline install
-        run(["apt-get", *APT_OPTS, "-y", "-d", "install", *swap])
+        run(["apt-get", *apt_opts(), "-y", "-d", "install", *swap])
     if state.firmware and not download_firmware(state.firmware):
         # the packages are ready; the firmware is tried again at the next check
         log("raye-update: a firmware update could not be downloaded")
@@ -2265,7 +2382,7 @@ def _fetch(state, total, timeout):
             last[0], last[1] = percent, now
             save_run(state)
     try:
-        cmd = ["apt-get", *APT_OPTS, "-y", "-d", *upgrade_args()]
+        cmd = ["apt-get", *apt_opts(), "-y", "-d", *upgrade_args()]
         # a time limit only for a look right before a restart
         return run_with_status(cmd, on_status, timeout=timeout) if timeout else \
             run_with_status(cmd, on_status)
@@ -2326,7 +2443,7 @@ def package_sources(names):
     if not names:
         return {}
     # the options after the names: the same apt the simulations ask
-    _, out, _ = run(["apt-cache", "show", "--no-all-versions", *sorted(names), *APT_OPTS],
+    _, out, _ = run(["apt-cache", "show", "--no-all-versions", *sorted(names), *apt_opts()],
                     timeout=120)
     sources = {}
     for para in (out or "").split("\n\n"):
@@ -2398,7 +2515,7 @@ def whole_raye_sources(pending, offline, cached=False, extra=()):
                    if p["name"] in offline and _base(p["name"]) in sources}
         try:
             with pins_file(pending, offline) as pins:
-                rc, out, _ = run(["apt-get", "-s", *APT_OPTS, *pins,
+                rc, out, _ = run(["apt-get", "-s", *apt_opts(), *pins,
                                   *(FROM_CACHE if cached else ()), *UPGRADE, *extra])
         except OSError:
             return offline
@@ -2524,6 +2641,7 @@ def live_pins(pending, base="/etc/apt/preferences", offline=None):
             text = f.read().rstrip("\n") + "\n\n"
     except OSError:
         text = ""
+    text += hold_text()             # the Store's apps stay held in these runs too
     for p in pending:
         if p["name"] not in offline:
             continue
@@ -2566,7 +2684,7 @@ def live_set(pending, pins=None, offline=None, cached=False):
                 return live_set(pending, own, offline, cached)
         except OSError:
             return set()
-    rc, out, _ = run(["apt-get", "-s", *APT_OPTS, *pins, *(FROM_CACHE if cached else ()), *UPGRADE])
+    rc, out, _ = run(["apt-get", "-s", *apt_opts(), *pins, *(FROM_CACHE if cached else ()), *UPGRADE])
     if rc != 0 or re.search(r"^Remv ", out, re.M):
         return set()
     sim = parse_simulation(out)
@@ -2656,7 +2774,7 @@ def _journal_dirty():
 def _left_to_fix():
     """(something left, apt's output): what an install cut short left, as
     apt's -f install plan, or apt refusing to plan before dpkg is finished."""
-    rc, out, err = run(["apt-get", "-s", *APT_OPTS, "-f", "install"], timeout=600)
+    rc, out, err = run(["apt-get", "-s", *apt_opts(), "-f", "install"], timeout=600)
     text = (out or "") + (err or "")
     plan = re.findall(r"^(?:Inst|Remv|Conf) .*$", out or "", re.M)
     refused = rc != 0 and classify_error(text) in ("interrupted", "broken")
@@ -2715,7 +2833,7 @@ def swap_nvidia_dkms():
         if run(["apt-cache", "show", modules], timeout=120)[0] != 0:
             log(f"raye-update: {name} cannot build for the Raye kernel and Raye has no {modules}")
             continue
-        cmd = ["apt-get", *APT_OPTS, "-y", "install", modules, f"{name}-"]
+        cmd = ["apt-get", *apt_opts(), "-y", "install", modules, f"{name}-"]
         rc, sim, err = run([cmd[0], "-s", *cmd[1:]], timeout=600)
         removed = _REMV.findall(sim or "")
         if rc != 0 or removed != [name]:
@@ -2772,7 +2890,7 @@ def heal(state):
     if plan:
         # what the repair downloads (a package an install never got) is tried
         # again when a server resets the connection half way
-        rc, out, err = run([*DISK_FAIR, "apt-get", *APT_OPTS, "-o", "Acquire::Retries=8",
+        rc, out, err = run([*DISK_FAIR, "apt-get", *apt_opts(), "-o", "Acquire::Retries=8",
                             "-y", "-f", "install"], timeout=None)
         if rc != 0:
             log(f"raye-update: apt-get -f install: {(out + err)[-400:]}")
@@ -2801,7 +2919,7 @@ def update_myself_first(state, argv=None, execve=None):
             not any(p["name"].split(":", 1)[0] == "raye-update" for p in state.pending):
         return False
     log("raye-update: a newer Raye Update installs first")
-    rc, out, err = run([*DISK_FAIR, "apt-get", *APT_OPTS, "-y", "install", "--only-upgrade",
+    rc, out, err = run([*DISK_FAIR, "apt-get", *apt_opts(), "-y", "install", "--only-upgrade",
                         "raye-update"], timeout=None)
     if rc != 0:
         log(f"raye-update: it could not install first, this one carries on: {(out + err)[-400:]}")
@@ -2832,7 +2950,7 @@ def rescue_myself(argv=None, execve=None):
     if not installed or not candidate or not version_newer(candidate, installed):
         return False
     log(f"raye-update: the repair failed, Raye Update {candidate} installs first")
-    rc, out, err = run([*DISK_FAIR, "apt-get", *APT_OPTS, "-y", "install", "--only-upgrade",
+    rc, out, err = run([*DISK_FAIR, "apt-get", *apt_opts(), "-y", "install", "--only-upgrade",
                         "raye-update"], timeout=None)
     if _policy_versions("raye-update")[0] != candidate:
         log(f"raye-update: Raye Update {candidate} could not install: {((out or '') + (err or ''))[-400:]}")
@@ -2970,7 +3088,7 @@ def _install_live(state, pins, offline, now):
     if point:
         APT_ENV["DISABLE_APT_SNAPSHOT"] = "yes"
     try:
-        rc, out = run_with_status(["apt-get", *APT_OPTS, *pins, "-y", *FROM_CACHE,
+        rc, out = run_with_status(["apt-get", *apt_opts(), *pins, "-y", *FROM_CACHE,
                                    *UPGRADE], on_status)
     finally:
         APT_ENV.pop("DISABLE_APT_SNAPSHOT", None)
@@ -2987,7 +3105,7 @@ def _install_live(state, pins, offline, now):
     clear_marks(state)
     # what the cache can still install: the restart takes it. What turned up
     # since the download is not part of it; the next check finds it.
-    rc_sim, sim, _ = run(["apt-get", "-s", *APT_OPTS, *FROM_CACHE, *upgrade_args()])
+    rc_sim, sim, _ = run(["apt-get", "-s", *apt_opts(), *FROM_CACHE, *upgrade_args()])
     left = parse_simulation(sim) if rc_sim == 0 else [p for p in state.pending if p["name"] not in live]
     for p in left:
         p["restart"] = True     # the next start-up installs all of it
@@ -3271,7 +3389,7 @@ def dpkg_half_configured():
 
 def still_pending(pending):
     """The entries of `pending` apt would still upgrade to the same version."""
-    rc, out, _ = run(["apt-get", "-s", *APT_OPTS, *upgrade_args()])
+    rc, out, _ = run(["apt-get", "-s", *apt_opts(), *upgrade_args()])
     if rc != 0:
         return []
     left = {(p["name"], p["to"]) for p in parse_simulation(out)}
@@ -3303,15 +3421,15 @@ def install_packages(on_percent, followups=None, on_item=None):
     plan, held = start_up_holds(followups)
     with contextlib.ExitStack() as stack:
         pins = stack.enter_context(pins_file(plan, held)) if held else []
-        cmd = ["apt-get", *APT_OPTS, *pins, "-y", *FROM_CACHE, *upgrade_args(followups)]
+        cmd = ["apt-get", *apt_opts(), *pins, "-y", *FROM_CACHE, *upgrade_args(followups)]
         rc, out = run_with_status(cmd, on_status)
         if rc != 0:
             # apt's own recovery, then one more try
             run(["dpkg", "--configure", "-a", "--force-confdef", "--force-confold"], timeout=None)
-            _, sim, _ = run(["apt-get", "-s", *APT_OPTS, *pins, *FROM_CACHE, "-f", "install"],
+            _, sim, _ = run(["apt-get", "-s", *apt_opts(), *pins, *FROM_CACHE, "-f", "install"],
                             timeout=600)
             if not protected_removed(sim):
-                run(["apt-get", *APT_OPTS, *pins, "-y", *FROM_CACHE, "-f", "install"], timeout=None)
+                run(["apt-get", *apt_opts(), *pins, "-y", *FROM_CACHE, "-f", "install"], timeout=None)
             rc, again = run_with_status(cmd, on_status)
             out = again if rc == 0 else out + again
     if rc == 0:
@@ -3325,7 +3443,7 @@ def start_up_holds(followups=()):
     download ended): a Raye source of which only part of the newest version
     is downloaded waits whole, never installed in part (the rule of
     whole_raye_sources, at start-up too). Nothing held when nothing needs it."""
-    rc, out, _ = run(["apt-get", "-s", *APT_OPTS, *upgrade_args(followups)])
+    rc, out, _ = run(["apt-get", "-s", *apt_opts(), *upgrade_args(followups)])
     plan = parse_simulation(out) if rc == 0 else []
     if not any(is_raye(p) for p in plan):
         return plan, set()
@@ -3745,6 +3863,11 @@ def refresh_armed(state, now, lists_timeout=3600, download_timeout=None, asked=F
 def run_auto(state, command, now):
     if ASK_RESTART:
         restart_check()
+    if drop_store_apps(state):
+        log("raye-update: app updates belong to the Store, they leave this list: "
+            + ", ".join(a["name"] for a in state.storeApps[:12]))
+        with locked():
+            save(state)
     rc = _run_auto(state, command, now)
     after = load()
     if after.phase == "waiting" and after.waitReason == "busy":
@@ -4067,6 +4190,15 @@ def main(argv):
         return 1
     if command == "restart-check":
         return restart_check()             # from apt after each dpkg run: no lock, never fails
+    # the Store's apps stay out of every apt run below
+    try:
+        held = load()
+        if drop_store_apps(held) and command in ("install-offline", "install-live"):
+            with locked():
+                save(held)
+        hold_store_apps(held)
+    except Exception as e:      # noqa: BLE001 - never in the way of an update
+        log(f"raye-update: the Store's apps could not be held back: {e}")
     if command == "shutdown-screen":
         return shutdown_screen()           # no lock: an "auto" run may hold it
     if command == "auto" and not wait_out_game():

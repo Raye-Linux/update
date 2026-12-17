@@ -38,5 +38,6 @@
   "installPercent": 0,
   "checkPercent": 40,
   "bytesPerSecond": 0,
-  "secondsLeft": 0
+  "secondsLeft": 0,
+  "storeApps": []
 }

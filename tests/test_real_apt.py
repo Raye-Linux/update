@@ -46,7 +46,9 @@ def make_archive(repo):
     with open(os.path.join(repo, "Packages"), "wb") as f:
         f.write(packages)
     with open(os.path.join(repo, "Release"), "w") as f:
-        f.write(f"Date: {email.utils.formatdate(usegmt=True)}\nSHA256:\n"
+        # the system's archive: without an origin its packages would be apps,
+        # which Raye Update leaves to the Store
+        f.write(f"Origin: Raye\nLabel: Raye\nDate: {email.utils.formatdate(usegmt=True)}\nSHA256:\n"
                 f" {hashlib.sha256(packages).hexdigest()} {len(packages)} Packages\n")
 
 
