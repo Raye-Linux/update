@@ -200,6 +200,16 @@ impl FakeSystem {
 
         let rules = vec![
             MockCommandRule {
+                needle: "gpg --with-colons --show-keys".to_owned(),
+                output: CommandOutput {
+                    exit_code: Some(0),
+                    stdout: "pub:-:4096:1:D3AA2E625DDE161E:1700000000:::-:::scESC::::::23::0:\n\
+                             fpr:::::::::EA7369D4C3A310B2DF3DFC16D3AA2E625DDE161E:\n"
+                        .to_owned(),
+                    stderr: String::new(),
+                },
+            },
+            MockCommandRule {
                 needle: "apt-get indextargets".to_owned(),
                 output: CommandOutput {
                     exit_code: Some(0),
