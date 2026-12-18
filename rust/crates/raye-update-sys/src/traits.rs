@@ -71,6 +71,12 @@ pub trait SnapshotHook: std::fmt::Debug + Send + Sync {
 
     /// Creates a matching post-update restore point paired with `pre_id`.
     fn create_post(&self, pre_id: &str, description: &str) -> Result<Option<String>>;
+
+    /// Reads the last recorded pre-update snapshot ID (e.g. `/var/lib/raye-update/restore-point`).
+    fn read_last_pre_snapshot(&self) -> Result<Option<String>>;
+
+    /// Prepares or triggers rollback to `snapshot_id` (dry-run reports planned command only).
+    fn prepare_rollback(&self, snapshot_id: &str, dry_run: bool) -> Result<String>;
 }
 
 /// Abstract OS/hardware boundary isolating all side effects from update logic.
@@ -84,11 +90,21 @@ pub trait SystemBoundary: std::fmt::Debug + Send + Sync {
     /// Whether the current process has root privileges (`euid == 0`).
     fn is_root(&self) -> bool;
 
+    /// Whether Polkit `pkexec` is available on the host for privilege escalation.
+    fn pkexec_available(&self) -> bool;
+
     /// Collects host preflight status (disk space, power/battery, metered, game mode, dpkg lock).
     fn probe_preflight(&self) -> Result<PreflightReport>;
 
-    /// Non-blocking probe of `/var/lib/dpkg/lock-frontend` and `/var/lib/dpkg/lock`.
+    /// Non-blocking probe of dpkg and APT list locks.
     fn check_dpkg_lock(&self) -> DpkgLockState;
+
+    /// Returns the first currently held lock path (`/var/lib/dpkg/lock-frontend`,
+    /// `/var/lib/dpkg/lock`, or `/var/lib/apt/lists/lock`), or `None` when all are free.
+    fn held_lock_path(&self) -> Option<String>;
+
+    /// Bounded sleep used for lock-contention backoff (deterministic no-op in `FakeSystem`).
+    fn sleep_ms(&self, ms: u64);
 
     /// Checks whether `/var/lib/dpkg/updates` contains unfinished journal entries.
     fn dpkg_journal_dirty(&self) -> bool;

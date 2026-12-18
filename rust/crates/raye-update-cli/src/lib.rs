@@ -11,6 +11,7 @@ use raye_update_engine::apply::{run_apply, ApplyMode, ApplyOptions, ApplyResult}
 use raye_update_engine::check::{run_check, CheckOptions, CheckResult};
 use raye_update_engine::events::EngineEvent;
 use raye_update_engine::repair::{run_repair, RepairReport};
+use raye_update_engine::rollback::{run_rollback, RollbackOptions, RollbackResult};
 use raye_update_engine::schedule::{
     arm_offline, current_channel, disarm_offline, generate_diagnostic, pause_updates,
     resume_updates, run_archive_check, set_active_hours, set_auto_restart, set_channel,
@@ -56,6 +57,12 @@ pub enum RpcRequest {
         user_requested: bool,
     },
     Repair,
+    Rollback {
+        #[serde(default, rename = "snapshotId")]
+        snapshot_id: Option<String>,
+        #[serde(default, rename = "dryRun")]
+        dry_run: bool,
+    },
     Arm {
         then: ArmedAction,
         #[serde(default)]
@@ -266,6 +273,29 @@ impl<'a> DaemonSession<'a> {
                     }
                 });
                 to_rpc_response::<RepairReport>(res)
+            }
+            RpcRequest::Rollback {
+                snapshot_id,
+                dry_run,
+            } => {
+                let opts = RollbackOptions {
+                    snapshot_id,
+                    dry_run,
+                };
+                let res = run_rollback(self.sys, opts, |event| {
+                    if write_err.is_none() {
+                        if let Err(e) = write_json_line(
+                            writer,
+                            &RpcMessage::Event {
+                                id: id.clone(),
+                                event,
+                            },
+                        ) {
+                            write_err = Some(e);
+                        }
+                    }
+                });
+                to_rpc_response::<RollbackResult>(res)
             }
             RpcRequest::Arm { then, at } => {
                 to_rpc_response::<UpdateState>(arm_offline(self.sys, then, at))

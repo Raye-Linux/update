@@ -2,9 +2,83 @@ use std::collections::BTreeSet;
 
 use raye_update_core::error::{Result, UpdateError};
 use raye_update_core::policy::base_package_name;
-use raye_update_core::state::{PendingPackage, UpdateState};
+use raye_update_core::state::{CancellationToken, PendingPackage, UpdateState};
 use raye_update_sys::traits::SystemBoundary;
 use serde_json::Value;
+
+use crate::events::EngineEvent;
+
+pub const DEFAULT_LOCK_RETRIES: u32 = 5;
+pub const DEFAULT_LOCK_BASE_BACKOFF_MS: u64 = 500;
+pub const MAX_LOCK_BACKOFF_MS: u64 = 5_000;
+
+/// Enforces root privileges for mutating operations, returning structured Polkit-aware
+/// errors (`elevation_denied` or `elevation_unavailable`) when invoked unprivileged.
+pub fn require_root_or_elevation(sys: &dyn SystemBoundary, action: &str) -> Result<()> {
+    if sys.is_root() {
+        return Ok(());
+    }
+    if sys.pkexec_available() {
+        Err(UpdateError::ElevationDenied {
+            detail: format!(
+                "'{action}' requires administrator privileges via Polkit (pkexec /usr/bin/raye-update-rs; action org.raye.update.rs)"
+            ),
+        })
+    } else {
+        Err(UpdateError::ElevationUnavailable {
+            detail: format!(
+                "'{action}' requires root privileges, and /usr/bin/pkexec is not installed"
+            ),
+        })
+    }
+}
+
+/// Waits for concurrent APT/dpkg locks (`/var/lib/dpkg/lock-frontend`, `/var/lib/dpkg/lock`,
+/// `/var/lib/apt/lists/lock`) with bounded exponential backoff, emitting `waiting_for_lock`
+/// events. Returns `Ok(true)` once locks are free, or `Ok(false)` if still held on timeout.
+pub fn wait_for_package_locks<F>(
+    sys: &dyn SystemBoundary,
+    max_attempts: u32,
+    base_backoff_ms: u64,
+    cancel: &CancellationToken,
+    mut on_event: F,
+) -> Result<bool>
+where
+    F: FnMut(EngineEvent),
+{
+    let Some(mut lock_path) = sys.held_lock_path() else {
+        return Ok(true);
+    };
+
+    for attempt in 1..=max_attempts {
+        if cancel.is_cancelled() {
+            return Err(UpdateError::Cancelled);
+        }
+        let shift = attempt.saturating_sub(1).min(6);
+        let wait_ms = base_backoff_ms
+            .saturating_mul(1u64 << shift)
+            .min(MAX_LOCK_BACKOFF_MS);
+        on_event(EngineEvent::WaitingForLock {
+            attempt,
+            max_attempts,
+            wait_ms,
+            lock_path: lock_path.clone(),
+            message: format!(
+                "Waiting for package lock '{lock_path}' (attempt {attempt}/{max_attempts}, retry in {wait_ms} ms)"
+            ),
+        });
+        sys.sleep_ms(wait_ms);
+        if cancel.is_cancelled() {
+            return Err(UpdateError::Cancelled);
+        }
+        match sys.held_lock_path() {
+            None => return Ok(true),
+            Some(next_path) => lock_path = next_path,
+        }
+    }
+
+    Ok(false)
+}
 
 pub const STATE_PATH: &str = "/var/lib/raye-update/state.json";
 pub const STORE_EXTRAS_PATH: &str = "/usr/share/raye-store/extras.json";

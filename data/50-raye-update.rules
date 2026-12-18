@@ -5,7 +5,7 @@
 polkit.addRule(function (action, subject) {
     if (!subject.local || !subject.active || !subject.isInGroup("sudo"))
         return polkit.Result.NOT_HANDLED;
-    if (action.id == "org.raye.update")      // arm, disarm, pause, active hours
+    if (action.id == "org.raye.update" || action.id == "org.raye.update.rs")
         return polkit.Result.YES;
     // check now, and the Install button for updates that need no restart
     if (action.id == "org.freedesktop.systemd1.manage-units" &&

@@ -7,12 +7,15 @@ use raye_update_core::policy::{
     base_package_name, is_raye_kernel_image, nvidia_dkms_branch,
 };
 use raye_update_core::preflight::DpkgLockState;
-use raye_update_core::state::{Phase, StateError, WaitReason};
+use raye_update_core::state::{CancellationToken, Phase, StateError, WaitReason};
 use raye_update_sys::traits::{CommandSpec, SystemBoundary};
 use serde::{Deserialize, Serialize};
 
 use crate::events::EngineEvent;
-use crate::store::{base_apt_opts, load_state, save_run_state};
+use crate::store::{
+    base_apt_opts, load_state, require_root_or_elevation, save_run_state, wait_for_package_locks,
+    DEFAULT_LOCK_BASE_BACKOFF_MS, DEFAULT_LOCK_RETRIES,
+};
 
 /// Structured outcome of the self-heal / repair pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,19 +164,31 @@ pub fn run_repair<F>(sys: &dyn SystemBoundary, mut on_event: F) -> Result<Repair
 where
     F: FnMut(EngineEvent),
 {
+    require_root_or_elevation(sys, "repair")?;
+
+    let no_cancel = CancellationToken::new();
     if sys.check_dpkg_lock() == DpkgLockState::Busy {
-        on_event(EngineEvent::Warning {
-            code: "busy".to_owned(),
-            message: "Another package manager holds the dpkg lock; skipping repair".to_owned(),
-        });
-        return Ok(RepairReport {
-            needed_repair: false,
-            repaired: false,
-            busy: true,
-            nvidia_swapped: Vec::new(),
-            ran_dpkg_configure: false,
-            ran_apt_fix_broken: false,
-        });
+        let acquired = wait_for_package_locks(
+            sys,
+            DEFAULT_LOCK_RETRIES,
+            DEFAULT_LOCK_BASE_BACKOFF_MS,
+            &no_cancel,
+            &mut on_event,
+        )?;
+        if !acquired {
+            on_event(EngineEvent::Warning {
+                code: "busy".to_owned(),
+                message: "Another package manager holds the dpkg lock; skipping repair".to_owned(),
+            });
+            return Ok(RepairReport {
+                needed_repair: false,
+                repaired: false,
+                busy: true,
+                nvidia_swapped: Vec::new(),
+                ran_dpkg_configure: false,
+                ran_apt_fix_broken: false,
+            });
+        }
     }
 
     let nvidia_swapped = swap_nvidia_dkms(sys)?;

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub enum SnapshotStage {
     Pre,
     Post,
+    Rollback,
 }
 
 /// Structured rollback/restore-point metadata aligned with Raye Linux's Snapper/Btrfs design.

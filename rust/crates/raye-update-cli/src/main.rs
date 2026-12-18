@@ -9,6 +9,7 @@ use raye_update_engine::apply::{run_apply, ApplyMode, ApplyOptions};
 use raye_update_engine::check::{run_check, CheckOptions};
 use raye_update_engine::events::EngineEvent;
 use raye_update_engine::repair::run_repair;
+use raye_update_engine::rollback::{run_rollback, RollbackOptions};
 use raye_update_engine::schedule::{
     arm_offline, current_channel, disarm_offline, generate_diagnostic, pause_updates,
     resume_updates, run_archive_check, set_active_hours, set_auto_restart, set_channel,
@@ -60,6 +61,7 @@ fn main() -> ExitCode {
         "check" => cmd_check(sys, &sub_flags, json_mode),
         "apply" => cmd_apply(sys, &sub_flags, json_mode),
         "repair" => cmd_repair(sys, json_mode),
+        "rollback" => cmd_rollback(sys, &sub_flags, dry_run, json_mode),
         "arm" => cmd_arm(sys, &sub_flags, json_mode),
         "disarm" => cmd_disarm(sys, json_mode),
         "pause" => cmd_pause(sys, &sub_flags, json_mode),
@@ -220,6 +222,57 @@ fn cmd_repair(sys: &dyn SystemBoundary, json_mode: bool) -> ExitCode {
                 r.nvidia_swapped.len()
             )
         }
+    })
+}
+
+fn cmd_rollback(
+    sys: &dyn SystemBoundary,
+    flags: &[String],
+    global_dry_run: bool,
+    json_mode: bool,
+) -> ExitCode {
+    let mut snapshot_id: Option<String> = None;
+    let mut dry_run = global_dry_run;
+    let mut json = json_mode;
+    let mut iter = flags.iter();
+    while let Some(f) = iter.next() {
+        match f.as_str() {
+            "--dry-run" => dry_run = true,
+            "--json" => json = true,
+            "--snapshot-id" => {
+                if let Some(id) = iter.next() {
+                    snapshot_id = Some(id.clone());
+                } else {
+                    let _ = writeln!(io::stderr().lock(), "missing value for --snapshot-id");
+                    return ExitCode::from(2);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = io::stdout().lock();
+    let res = run_rollback(
+        sys,
+        RollbackOptions {
+            snapshot_id,
+            dry_run,
+        },
+        |event| {
+            if json {
+                let _ = write_json_line(&mut out, &RpcMessage::Event { id: None, event });
+            } else {
+                print_human_event(&mut out, &event);
+            }
+        },
+    );
+
+    emit_result(&mut out, res, json, |r, w| {
+        writeln!(
+            w,
+            "Rollback (snapshot #{}, dry_run={}): {}",
+            r.snapshot_id, r.dry_run, r.message
+        )
     })
 }
 
@@ -438,6 +491,18 @@ fn print_human_event(out: &mut impl Write, event: &EngineEvent) {
             let id = snapshot_id.as_deref().unwrap_or("none");
             let _ = writeln!(out, "  [snapshot:{provider}] {stage:?} id={id} ok={ok}");
         }
+        EngineEvent::WaitingForLock {
+            attempt,
+            max_attempts,
+            wait_ms,
+            lock_path,
+            ..
+        } => {
+            let _ = writeln!(
+                out,
+                "  [waiting_for_lock {attempt}/{max_attempts}] {lock_path} (retry in {wait_ms}ms)"
+            );
+        }
         EngineEvent::Warning { code, message } => {
             let _ = writeln!(out, "  [warning:{code}] {message}");
         }
@@ -454,6 +519,7 @@ fn write_usage<W: Write>(w: &mut W) -> io::Result<()> {
            apply [--mode live|offline|all] [--include-flatpak]  Apply updates (Flatpak opt-in)\n\
            status                                           Show current state.json summary\n\
            repair                                           Heal interrupted dpkg/APT state safely\n\
+           rollback [--snapshot-id ID] [--dry-run]          Prepare Snapper rollback to pre-update snapshot\n\
            serve                                            Run NDJSON IPC loop on stdin/stdout\n\
          \n\
          Admin & compatibility commands:\n\

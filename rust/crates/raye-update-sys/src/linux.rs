@@ -13,11 +13,16 @@ use sha2::{Digest, Sha256};
 use crate::traits::{CommandOutput, CommandSpec, SnapshotHook, SystemBoundary};
 
 const MAX_CMD_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
-const DPKG_LOCKS: [&str; 2] = ["/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock"];
+const PACKAGE_LOCKS: [&str; 3] = [
+    "/var/lib/dpkg/lock-frontend",
+    "/var/lib/dpkg/lock",
+    "/var/lib/apt/lists/lock",
+];
 const DPKG_UPDATES_DIR: &str = "/var/lib/dpkg/updates";
 const GAME_FLAG_PATH: &str = "/run/raye/game-active";
 const SNAPPER_CONFIG_PATH: &str = "/etc/snapper/configs/root";
 const RESTORE_POINT_FILE: &str = "/var/lib/raye-update/restore-point";
+const PKEXEC_PATH: &str = "/usr/bin/pkexec";
 
 /// Btrfs / Snapper pre- and post-update snapshot hook matching `src/raye_update.py`.
 #[derive(Debug, Default, Clone)]
@@ -94,6 +99,65 @@ impl SnapshotHook for SnapperHook {
         }
         let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         Ok((!id.is_empty()).then_some(id))
+    }
+
+    fn read_last_pre_snapshot(&self) -> Result<Option<String>> {
+        match fs::read_to_string(RESTORE_POINT_FILE) {
+            Ok(raw) => {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+                    Ok(Some(trimmed.to_owned()))
+                } else {
+                    Ok(None)
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(UpdateError::io(RESTORE_POINT_FILE, "read", e.to_string())),
+        }
+    }
+
+    fn prepare_rollback(&self, snapshot_id: &str, dry_run: bool) -> Result<String> {
+        if snapshot_id.is_empty() || !snapshot_id.chars().all(|c| c.is_ascii_digit()) {
+            return Err(UpdateError::validation(
+                "snapshot_id",
+                "snapshot ID must be a non-empty unsigned integer",
+            ));
+        }
+        if dry_run {
+            return Ok(format!(
+                "dry-run: would run `snapper --no-dbus -c root rollback {snapshot_id}`"
+            ));
+        }
+        if !Path::new(SNAPPER_CONFIG_PATH).exists() {
+            return Err(UpdateError::Operation {
+                code: raye_update_core::error::ErrorCode::RollbackUnavailable,
+                detail: format!("Snapper config '{SNAPPER_CONFIG_PATH}' not found"),
+            });
+        }
+        let output = Command::new("snapper")
+            .args(["--no-dbus", "-c", "root", "rollback", snapshot_id])
+            .output()
+            .map_err(|e| UpdateError::Operation {
+                code: raye_update_core::error::ErrorCode::RollbackFailed,
+                detail: format!("failed to launch snapper rollback: {e}"),
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(UpdateError::Operation {
+                code: raye_update_core::error::ErrorCode::RollbackFailed,
+                detail: if stderr.is_empty() {
+                    format!("snapper rollback {snapshot_id} exited with {:?}", output.status.code())
+                } else {
+                    stderr
+                },
+            });
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        Ok(if stdout.is_empty() {
+            format!("Prepared Btrfs rollback to Snapper snapshot #{snapshot_id}; reboot to boot into it")
+        } else {
+            stdout
+        })
     }
 }
 
@@ -249,6 +313,10 @@ impl SystemBoundary for LinuxSystem {
         false
     }
 
+    fn pkexec_available(&self) -> bool {
+        Path::new(PKEXEC_PATH).exists()
+    }
+
     fn probe_preflight(&self) -> Result<PreflightReport> {
         let (on_ac_power, battery_percent) = self.detect_power_and_battery();
         let mut report = PreflightReport {
@@ -266,30 +334,35 @@ impl SystemBoundary for LinuxSystem {
     }
 
     fn check_dpkg_lock(&self) -> DpkgLockState {
-        let spec = CommandSpec::new(
-            "lslocks",
-            vec!["--json".to_owned(), "--output".to_owned(), "PATH".to_owned()],
-        );
-        let Ok(out) = self.run_command_status(&spec) else {
-            return DpkgLockState::Free;
-        };
-        if !out.success() {
-            return DpkgLockState::Free;
-        }
-        let Ok(parsed) = serde_json::from_str::<LsLocksRoot>(&out.stdout) else {
-            return DpkgLockState::Free;
-        };
-        let held = parsed.locks.iter().any(|entry| {
-            entry
-                .path
-                .as_deref()
-                .is_some_and(|p| DPKG_LOCKS.contains(&p))
-        });
-        if held {
+        if self.held_lock_path().is_some() {
             DpkgLockState::Busy
         } else {
             DpkgLockState::Free
         }
+    }
+
+    fn held_lock_path(&self) -> Option<String> {
+        let spec = CommandSpec::new(
+            "lslocks",
+            vec!["--json".to_owned(), "--output".to_owned(), "PATH".to_owned()],
+        );
+        let out = self.run_command_status(&spec).ok()?;
+        if !out.success() {
+            return None;
+        }
+        let parsed = serde_json::from_str::<LsLocksRoot>(&out.stdout).ok()?;
+        for entry in parsed.locks {
+            if let Some(path) = entry.path {
+                if PACKAGE_LOCKS.contains(&path.as_str()) {
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+
+    fn sleep_ms(&self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
     }
 
     fn dpkg_journal_dirty(&self) -> bool {
