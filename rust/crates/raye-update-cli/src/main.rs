@@ -11,8 +11,9 @@ use raye_update_engine::events::EngineEvent;
 use raye_update_engine::repair::run_repair;
 use raye_update_engine::rollback::{run_rollback, RollbackOptions};
 use raye_update_engine::schedule::{
-    arm_offline, current_channel, disarm_offline, generate_diagnostic, pause_updates,
+    arm_offline_with_options, current_channel, disarm_offline, generate_diagnostic, pause_updates,
     resume_updates, run_archive_check, set_active_hours, set_auto_restart, set_channel,
+    trigger_check_now, trigger_install_now,
 };
 use raye_update_engine::store::load_state;
 use raye_update_sys::fake::FakeSystem;
@@ -67,6 +68,8 @@ fn main() -> ExitCode {
         "status" => cmd_status(sys, json_mode),
         "paused" => cmd_paused(sys, json_mode),
         "check" => cmd_check(sys, &sub_flags, json_mode),
+        "check-now" => cmd_check_now(sys, json_mode),
+        "install-now" => cmd_install_now(sys, json_mode),
         "apply" | "upgrade" => cmd_apply(sys, &sub_flags, json_mode),
         "repair" => cmd_repair(sys, json_mode),
         "rollback" => cmd_rollback(sys, &sub_flags, dry_run, json_mode),
@@ -94,9 +97,9 @@ fn main() -> ExitCode {
 fn cmd_status(sys: &dyn SystemBoundary, json_mode: bool) -> ExitCode {
     let state = load_state(sys);
     let mut out = io::stdout().lock();
-    if json_mode {
-        match state.to_compat_json() {
-            Ok(data) => {
+    match state.to_compat_json() {
+        Ok(data) => {
+            if json_mode {
                 let _ = write_json_line(
                     &mut out,
                     &RpcMessage::Response {
@@ -104,25 +107,17 @@ fn cmd_status(sys: &dyn SystemBoundary, json_mode: bool) -> ExitCode {
                         response: RpcResponse::Ok { data },
                     },
                 );
-                ExitCode::SUCCESS
+            } else if let Ok(pretty) = serde_json::to_string_pretty(&data) {
+                let _ = writeln!(out, "{pretty}");
+            } else {
+                return ExitCode::FAILURE;
             }
-            Err(e) => {
-                let _ = writeln!(io::stderr().lock(), "serialization error: {e}");
-                ExitCode::FAILURE
-            }
+            ExitCode::SUCCESS
         }
-    } else {
-        let _ = writeln!(
-            out,
-            "Phase: {:?} | Pending: {} system, {} store, {} firmware | Restart needed: {} | Checked all: {}",
-            state.phase,
-            state.pending.len(),
-            state.store_apps.len(),
-            state.firmware.len(),
-            state.needs_restart,
-            state.checked_everything
-        );
-        ExitCode::SUCCESS
+        Err(e) => {
+            let _ = writeln!(io::stderr().lock(), "serialization error: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -312,37 +307,79 @@ fn cmd_rollback(
     })
 }
 
+fn cmd_check_now(sys: &dyn SystemBoundary, json_mode: bool) -> ExitCode {
+    let mut out = io::stdout().lock();
+    emit_result(&mut out, trigger_check_now(sys), json_mode, |r, w| {
+        writeln!(w, "Triggered {} (non-blocking).", r.unit)
+    })
+}
+
+fn cmd_install_now(sys: &dyn SystemBoundary, json_mode: bool) -> ExitCode {
+    let mut out = io::stdout().lock();
+    emit_result(&mut out, trigger_install_now(sys), json_mode, |r, w| {
+        writeln!(w, "Triggered {} (non-blocking).", r.unit)
+    })
+}
+
 fn cmd_arm(sys: &dyn SystemBoundary, flags: &[String], json_mode: bool) -> ExitCode {
-    let mut then = ArmedAction::Restart;
+    let mut then: Option<ArmedAction> = None;
     let mut at: u64 = 0;
+    let mut right_now = false;
     let mut iter = flags.iter();
     while let Some(f) = iter.next() {
         match f.as_str() {
             "--then" => {
-                if let Some(v) = iter.next() {
-                    then = match v.as_str() {
-                        "restart" => ArmedAction::Restart,
-                        "shutdown" => ArmedAction::Shutdown,
-                        _ => return ExitCode::from(2),
-                    };
-                }
-            }
-            "--at" => {
-                if let Some(v) = iter.next() {
-                    if let Ok(parsed) = v.parse::<u64>() {
-                        at = parsed;
-                    } else {
+                let Some(v) = iter.next() else {
+                    let _ = writeln!(
+                        io::stderr().lock(),
+                        "raye-update-rs: arm --then restart|shutdown [--at TIME] [--now]"
+                    );
+                    return ExitCode::from(2);
+                };
+                then = match v.as_str() {
+                    "restart" => Some(ArmedAction::Restart),
+                    "shutdown" => Some(ArmedAction::Shutdown),
+                    _ => {
+                        let _ = writeln!(
+                            io::stderr().lock(),
+                            "raye-update-rs: arm --then restart|shutdown [--at TIME] [--now]"
+                        );
                         return ExitCode::from(2);
                     }
+                };
+            }
+            "--at" => {
+                let Some(v) = iter.next() else {
+                    return ExitCode::from(2);
+                };
+                if let Ok(parsed) = v.parse::<u64>() {
+                    at = parsed;
+                } else {
+                    return ExitCode::from(2);
                 }
             }
-            _ => {}
+            "--now" => {
+                right_now = true;
+            }
+            _ => {
+                return ExitCode::from(2);
+            }
         }
     }
+    let Some(action) = then else {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "raye-update-rs: arm --then restart|shutdown [--at TIME] [--now]"
+        );
+        return ExitCode::from(2);
+    };
     let mut out = io::stdout().lock();
-    emit_result(&mut out, arm_offline(sys, then, at), json_mode, |s, w| {
-        writeln!(w, "Armed offline update (phase={:?}).", s.phase)
-    })
+    emit_result(
+        &mut out,
+        arm_offline_with_options(sys, action, at, right_now),
+        json_mode,
+        |s, w| writeln!(w, "Armed offline update (phase={:?}).", s.phase),
+    )
 }
 
 fn cmd_disarm(sys: &dyn SystemBoundary, json_mode: bool) -> ExitCode {
@@ -496,7 +533,7 @@ where
             } else {
                 let _ = writeln!(io::stderr().lock(), "raye-update-rs: {err}");
             }
-            ExitCode::FAILURE
+            ExitCode::from(err.exit_code())
         }
     }
 }
@@ -559,7 +596,8 @@ fn write_usage<W: Write>(w: &mut W) -> io::Result<()> {
            serve                                            Run NDJSON IPC loop on stdin/stdout\n\
          \n\
          Admin & compatibility commands:\n\
-           arm --then restart|shutdown [--at UNIX_TIME]     Arm offline start-up update\n\
+           check-now | install-now                          Trigger non-blocking systemd update units\n\
+           arm --then restart|shutdown [--at TIME] [--now]  Arm offline start-up update\n\
            disarm | pause <1..5> | resume | active-hours <S> <E> | auto-restart on|off\n\
            channel [status|set <stable|public-beta|beta|dev>]\n\
            archive-check [--source FILE] [--mirrors FILE]\n\

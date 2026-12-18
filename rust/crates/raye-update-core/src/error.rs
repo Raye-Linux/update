@@ -110,6 +110,12 @@ pub enum UpdateError {
     #[error("update error ({code:?}): {detail}")]
     Operation { code: ErrorCode, detail: String },
 
+    #[error("no updates are downloaded/ready to arm")]
+    NothingToArm,
+
+    #[error("another install is already set up for the next start ({existing})")]
+    AnotherToolArmed { existing: String },
+
     #[error("operation cancelled")]
     Cancelled,
 }
@@ -147,16 +153,31 @@ impl UpdateError {
     #[must_use]
     pub fn code(&self) -> ErrorCode {
         match self {
-            Self::Validation { .. } => ErrorCode::Validation,
+            Self::Validation { .. } | Self::NothingToArm => ErrorCode::Validation,
             Self::PermissionDenied { .. } | Self::ElevationDenied { .. } => {
                 ErrorCode::ElevationDenied
             }
             Self::ElevationUnavailable { .. } => ErrorCode::ElevationUnavailable,
-            Self::LockBusy { .. } => ErrorCode::Busy,
+            Self::LockBusy { .. } | Self::AnotherToolArmed { .. } => ErrorCode::Busy,
             Self::Preflight { code, .. } | Self::Operation { code, .. } => *code,
             Self::ProtectedPackageRemoval { .. } => ErrorCode::RepairFailed,
             Self::CommandFailed { .. } | Self::Io { .. } | Self::Parse { .. } => ErrorCode::Unknown,
             Self::Cancelled => ErrorCode::Cancelled,
+        }
+    }
+
+    /// Stable CLI exit code preserving legacy `raye-update` wrapper contracts:
+    /// - `2`: invalid arguments / validation
+    /// - `3`: nothing downloaded to arm (`UpdateStatus::restartAndInstall`)
+    /// - `4`: another tool already owns `/system-update` (`UpdateStatus::restartAndInstall`)
+    /// - `1`: all other operational failures
+    #[must_use]
+    pub const fn exit_code(&self) -> u8 {
+        match self {
+            Self::Validation { .. } => 2,
+            Self::NothingToArm => 3,
+            Self::AnotherToolArmed { .. } => 4,
+            _ => 1,
         }
     }
 }

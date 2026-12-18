@@ -210,6 +210,30 @@ impl FakeSystem {
                 },
             },
             MockCommandRule {
+                needle: "systemctl --no-block reboot".to_owned(),
+                output: CommandOutput {
+                    exit_code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                },
+            },
+            MockCommandRule {
+                needle: "systemctl start --no-block raye-update.service".to_owned(),
+                output: CommandOutput {
+                    exit_code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                },
+            },
+            MockCommandRule {
+                needle: "systemctl start --no-block raye-update-live@now.service".to_owned(),
+                output: CommandOutput {
+                    exit_code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                },
+            },
+            MockCommandRule {
                 needle: "apt-get indextargets".to_owned(),
                 output: CommandOutput {
                     exit_code: Some(0),

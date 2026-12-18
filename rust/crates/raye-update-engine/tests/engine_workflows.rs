@@ -13,10 +13,11 @@ use raye_update_engine::events::EngineEvent;
 use raye_update_engine::repair::run_repair;
 use raye_update_engine::rollback::{run_rollback, RollbackOptions};
 use raye_update_engine::schedule::{
-    arm_offline, current_channel, disarm_offline, run_archive_check, set_channel,
+    arm_offline, arm_offline_with_options, current_channel, disarm_offline, run_archive_check,
+    set_channel, trigger_check_now, trigger_install_now, CHECK_ASKED_PATH,
 };
 use raye_update_engine::store::{
-    load_state, save_state, FIRMWARE_CACHE_DIR, RAYE_TPM_BIN, STATE_PATH,
+    load_state, save_state, FIRMWARE_CACHE_DIR, OFFLINE_LINK_PATH, RAYE_TPM_BIN, STATE_PATH,
 };
 use raye_update_sys::fake::FakeSystem;
 use raye_update_sys::traits::{CommandOutput, SystemBoundary};
@@ -457,5 +458,96 @@ fn snapper_rollback_uses_last_pre_snapshot_and_supports_dry_run_and_apply() -> T
         sys.recorded_rollbacks()?,
         vec![("142".to_owned(), true), ("142".to_owned(), false)]
     );
+    Ok(())
+}
+
+#[test]
+fn arm_now_exit_codes_and_check_install_now_triggers() -> TestResult {
+    // 1) Empty readyId -> NothingToArm (exit code 3)
+    let sys_empty = FakeSystem::realistic_raye_fixture();
+    let empty_err = arm_offline_with_options(&sys_empty, ArmedAction::Restart, 0, false)
+        .err()
+        .ok_or("expected NothingToArm error")?;
+    assert!(matches!(empty_err, UpdateError::NothingToArm));
+    assert_eq!(empty_err.exit_code(), 3);
+
+    // 2) Combining --at and --now -> Validation (exit code 2)
+    let combo_err =
+        arm_offline_with_options(&sys_empty, ArmedAction::Restart, 1_800_000_000, true)
+            .err()
+            .ok_or("expected Validation error")?;
+    assert_eq!(combo_err.exit_code(), 2);
+
+    // 3) Another tool owns /system-update -> AnotherToolArmed (exit code 4)
+    let sys_other = FakeSystem::realistic_raye_fixture();
+    let cancel = CancellationToken::new();
+    run_check(&sys_other, CheckOptions::default(), &cancel, |_| {})?;
+    sys_other.create_symlink("/var/lib/PackageKit/prepared-update", OFFLINE_LINK_PATH)?;
+    let other_err = arm_offline_with_options(&sys_other, ArmedAction::Restart, 0, false)
+        .err()
+        .ok_or("expected AnotherToolArmed error")?;
+    assert!(matches!(other_err, UpdateError::AnotherToolArmed { .. }));
+    assert_eq!(other_err.exit_code(), 4);
+
+    // 4) arm --then shutdown --now reboots into offline install and records then=shutdown
+    let sys_now = FakeSystem::realistic_raye_fixture();
+    run_check(&sys_now, CheckOptions::default(), &cancel, |_| {})?;
+    let armed_now = arm_offline_with_options(&sys_now, ArmedAction::Shutdown, 0, true)?;
+    assert_eq!(armed_now.phase, Phase::Armed);
+    assert_eq!(
+        armed_now.armed.as_ref().map(|a| (a.then, a.after_install)),
+        Some((ArmedAction::Shutdown, false))
+    );
+    let cmds = sys_now.recorded_commands()?;
+    assert!(cmds
+        .iter()
+        .any(|c| c.program == "systemctl" && c.args == ["--no-block", "reboot"]));
+
+    // 5) arm --now while a live install is in progress defers reboot via afterInstall=true
+    let sys_live = FakeSystem::realistic_raye_fixture();
+    run_check(&sys_live, CheckOptions::default(), &cancel, |_| {})?;
+    let mut live_st = load_state(&sys_live);
+    live_st.phase = Phase::Installing;
+    live_st.armed = None;
+    save_state(&sys_live, &mut live_st)?;
+    let deferred = arm_offline_with_options(&sys_live, ArmedAction::Restart, 0, true)?;
+    assert_eq!(deferred.phase, Phase::Armed);
+    assert_eq!(deferred.armed.as_ref().map(|a| a.after_install), Some(true));
+    assert!(!sys_live
+        .recorded_commands()?
+        .iter()
+        .any(|c| c.program == "systemctl" && c.args == ["--no-block", "reboot"]));
+
+    // 6) check-now writes CHECK_ASKED_PATH and starts raye-update.service non-blocking
+    let sys_trig = FakeSystem::realistic_raye_fixture();
+    let chk = trigger_check_now(&sys_trig)?;
+    assert_eq!(chk.unit, "raye-update.service");
+    assert!(chk.triggered);
+    assert!(sys_trig.path_exists(CHECK_ASKED_PATH));
+
+    // 7) install-now starts raye-update-live@now.service non-blocking
+    let inst = trigger_install_now(&sys_trig)?;
+    assert_eq!(inst.unit, "raye-update-live@now.service");
+    assert!(inst.triggered);
+    let trig_cmds = sys_trig.recorded_commands()?;
+    assert!(trig_cmds.iter().any(|c| {
+        c.program == "systemctl" && c.args == ["start", "--no-block", "raye-update.service"]
+    }));
+    assert!(trig_cmds.iter().any(|c| {
+        c.program == "systemctl"
+            && c.args == ["start", "--no-block", "raye-update-live@now.service"]
+    }));
+
+    // 8) Unprivileged check-now / install-now emit structured elevation error
+    sys_trig.set_is_root(false)?;
+    assert!(matches!(
+        trigger_check_now(&sys_trig),
+        Err(UpdateError::ElevationDenied { .. })
+    ));
+    assert!(matches!(
+        trigger_install_now(&sys_trig),
+        Err(UpdateError::ElevationDenied { .. })
+    ));
+
     Ok(())
 }

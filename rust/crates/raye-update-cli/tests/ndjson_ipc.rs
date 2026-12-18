@@ -4,7 +4,9 @@ use std::process::Command;
 
 use raye_update_cli::{DaemonSession, RpcMessage, RpcResponse, MAX_IPC_LINE_BYTES};
 use raye_update_engine::events::EngineEvent;
+use raye_update_engine::store::OFFLINE_LINK_PATH;
 use raye_update_sys::fake::FakeSystem;
+use raye_update_sys::traits::SystemBoundary;
 
 #[test]
 fn ndjson_serve_handles_check_apply_malformed_oversized_and_cancel() -> Result<(), Box<dyn Error>> {
@@ -359,6 +361,136 @@ fn ndjson_serve_streams_waiting_for_lock_and_elevation_errors() -> Result<(), Bo
             } if id == "elev-2" && error.code == "elevation_unavailable"
         )
     }));
+
+    Ok(())
+}
+
+#[test]
+fn cli_and_serve_legacy_wrapper_contracts_status_arm_check_now_install_now(
+) -> Result<(), Box<dyn Error>> {
+    let bin = env!("CARGO_BIN_EXE_raye-update-rs");
+
+    // 1) Bare `status --dry-run` emits raw schema v2 + v1 compat JSON (not wrapped in RPC envelope)
+    let status_out = Command::new(bin).args(["status", "--dry-run"]).output()?;
+    assert!(status_out.status.success());
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout)?;
+    assert_eq!(status_json.get("version").and_then(|v| v.as_u64()), Some(2));
+    assert_eq!(
+        status_json.get("phase").and_then(|v| v.as_str()),
+        Some("idle")
+    );
+    assert_eq!(
+        status_json.get("state").and_then(|v| v.as_str()),
+        Some("idle")
+    );
+    assert!(status_json.get("armed").is_some_and(serde_json::Value::is_null));
+    assert!(status_json.get("error").is_some_and(serde_json::Value::is_null));
+    assert!(status_json.get("lastInstall").is_some_and(serde_json::Value::is_null));
+    assert!(status_json.get("activeHours").is_some_and(serde_json::Value::is_object));
+    assert!(status_json.get("type").is_none(), "bare status must emit raw state JSON");
+
+    // 2) `arm` exit code 3 when nothing is downloaded
+    let arm_empty = Command::new(bin)
+        .args(["arm", "--dry-run", "--then", "restart"])
+        .output()?;
+    assert_eq!(arm_empty.status.code(), Some(3));
+
+    // 3) `arm` exit code 2 on bad arguments (missing --then, invalid --then, --at + --now)
+    for bad_args in [
+        vec!["arm", "--dry-run"],
+        vec!["arm", "--dry-run", "--then", "reboot"],
+        vec!["arm", "--dry-run", "--then", "restart", "--at", "2000", "--now"],
+        vec!["arm", "--dry-run", "--then", "restart", "--extra"],
+    ] {
+        let out = Command::new(bin).args(&bad_args).output()?;
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 for {bad_args:?}"
+        );
+    }
+
+    // 4) `check-now --dry-run` and `install-now --dry-run` succeed cleanly (CLI & --json)
+    let check_now_out = Command::new(bin)
+        .args(["check-now", "--dry-run", "--json"])
+        .output()?;
+    assert!(check_now_out.status.success());
+    let check_now_text = String::from_utf8_lossy(&check_now_out.stdout);
+    assert!(check_now_text.contains("\"unit\":\"raye-update.service\""));
+
+    let install_now_out = Command::new(bin)
+        .args(["install-now", "--dry-run", "--json"])
+        .output()?;
+    assert!(install_now_out.status.success());
+    let install_now_text = String::from_utf8_lossy(&install_now_out.stdout);
+    assert!(install_now_text.contains("\"unit\":\"raye-update-live@now.service\""));
+
+    // 5) NDJSON `serve` session: check -> arm --now, check-now, install-now, and exit-4 conflict
+    let sys = FakeSystem::realistic_raye_fixture();
+    let mut session = DaemonSession::new(&sys);
+    let mut out = Vec::new();
+    session.serve_streams(
+        Cursor::new(
+            "{\"id\":\"1\",\"cmd\":\"check\"}\n\
+             {\"id\":\"2\",\"cmd\":\"arm\",\"then\":\"shutdown\",\"now\":true}\n\
+             {\"id\":\"3\",\"cmd\":\"check-now\"}\n\
+             {\"id\":\"4\",\"cmd\":\"install-now\"}\n",
+        ),
+        &mut out,
+    )?;
+    let msgs: Vec<RpcMessage> = String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<RpcMessage>(l).ok())
+        .collect();
+    assert!(msgs.iter().any(|m| matches!(
+        m,
+        RpcMessage::Response {
+            id: Some(id),
+            response: RpcResponse::Ok { data },
+        } if id == "2" && data.get("phase").and_then(|v| v.as_str()) == Some("armed")
+    )));
+    assert!(msgs.iter().any(|m| matches!(
+        m,
+        RpcMessage::Response {
+            id: Some(id),
+            response: RpcResponse::Ok { data },
+        } if id == "3" && data.get("unit").and_then(|v| v.as_str()) == Some("raye-update.service")
+    )));
+    assert!(msgs.iter().any(|m| matches!(
+        m,
+        RpcMessage::Response {
+            id: Some(id),
+            response: RpcResponse::Ok { data },
+        } if id == "4" && data.get("unit").and_then(|v| v.as_str()) == Some("raye-update-live@now.service")
+    )));
+
+    let cmds = sys.recorded_commands()?;
+    assert!(cmds
+        .iter()
+        .any(|c| c.program == "systemctl" && c.args == ["--no-block", "reboot"]));
+
+    // 6) Another tool owns /system-update -> structured busy error in serve
+    let sys_conflict = FakeSystem::realistic_raye_fixture();
+    let mut c_session = DaemonSession::new(&sys_conflict);
+    let mut c_out = Vec::new();
+    c_session.serve_streams(Cursor::new("{\"id\":\"c1\",\"cmd\":\"check\"}\n"), &mut c_out)?;
+    sys_conflict.create_symlink("/var/lib/PackageKit/prepared-update", OFFLINE_LINK_PATH)?;
+    c_out.clear();
+    c_session.serve_streams(
+        Cursor::new("{\"id\":\"c2\",\"cmd\":\"arm\",\"then\":\"restart\"}\n"),
+        &mut c_out,
+    )?;
+    let c_msgs: Vec<RpcMessage> = String::from_utf8_lossy(&c_out)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<RpcMessage>(l).ok())
+        .collect();
+    assert!(c_msgs.iter().any(|m| matches!(
+        m,
+        RpcMessage::Response {
+            id: Some(id),
+            response: RpcResponse::Error { error },
+        } if id == "c2" && error.code == "busy"
+    )));
 
     Ok(())
 }
