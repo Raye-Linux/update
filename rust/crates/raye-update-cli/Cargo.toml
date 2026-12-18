@@ -1,0 +1,20 @@
+[package]
+name = "raye-update-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "raye-update-rs"
+path = "src/main.rs"
+
+[dependencies]
+raye-update-core.workspace = true
+raye-update-engine.workspace = true
+raye-update-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true

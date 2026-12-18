@@ -1,12 +1,21 @@
 #!/usr/bin/make -f
+
+export PATH := $(HOME)/.cargo/bin:$(PATH)
+CARGO ?= cargo
+
 %:
 	dh $@
 
+override_dh_auto_build:
+	$(CARGO) build --manifest-path rust/Cargo.toml --release -p raye-update-cli
+
 override_dh_auto_install:
 	install -Dm755 src/raye_update.py debian/raye-update/usr/libexec/raye-update
+	install -Dm755 rust/target/release/raye-update-rs debian/raye-update/usr/bin/raye-update-rs
 
 override_dh_auto_test:
 	python3 -m pytest -q tests
+	$(CARGO) test --manifest-path rust/Cargo.toml --workspace
 
 override_dh_installsystemd:
 	dh_installsystemd --name=raye-update raye-update.timer
