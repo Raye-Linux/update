@@ -98,7 +98,7 @@ def run_condition(tmp_path, rc):
     if rc is not None:
         fake.write_text(f"#!/bin/sh\nexit {rc}\n")
         fake.chmod(0o755)
-    cond = cond.replace("/usr/bin/raye-update", str(fake))
+    cond = cond.replace("/usr/bin/raye-update", str(fake)).replace("$$", "$")        # systemd turns $$ into $
     return subprocess.run(["/bin/sh", "-c", re.sub(r"^/bin/sh -c '(.*)'$", r"\1", cond)]).returncode
 
 
@@ -156,3 +156,10 @@ def test_apt_does_not_download_everything_on_its_own_every_day():
         assert 'APT::Periodic::Download-Upgradeable-Packages "0";' in f.read()
     with open(os.path.join(ROOT, "debian", "install")) as f:
         assert "data/22raye-update-no-predownload etc/apt/apt.conf.d" in f.read()
+
+
+def test_the_terminal_command_asks_paused_without_pkexec():
+    # the Store's unit runs as the person, not root: through pkexec it exits 127
+    with open(os.path.join(ROOT, "src", "raye-update")) as f:
+        case = re.search(r"^\s+(status\|[^)]*)\) exec", f.read(), re.M).group(1)
+    assert "paused" in case.split("|")
