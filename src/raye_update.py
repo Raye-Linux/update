@@ -7,6 +7,8 @@
     raye-update check                  only look for updates
     raye-update pause N                no checking or downloading for N weeks (1 to 5)
     raye-update resume                 end a pause now
+    raye-update paused                 exit 0 while paused, 3 if not (no root; apt-daily and the
+                                       Store's daily update ask it before they start)
     raye-update arm --then restart|shutdown [--at TIME] [--now]
                                        install the downloaded set at the next start-up
     raye-update disarm                 undo arm
@@ -27,9 +29,11 @@ button therefore never starts an install. The install runs at the next
 start-up, before anyone signs in, with Plymouth showing the progress; apt
 takes a snapshot right before it.
 
-A pause stops this tool only. Security fixes keep coming through
-unattended-upgrades, the way Windows keeps its malware definitions
-coming while updates are paused.
+A pause stops every download and install until it ends: this tool, apt's
+daily download and unattended-upgrades (apt-daily and apt-daily-upgrade ask
+`raye-update paused` before they start) and the Store's daily app update.
+What you press yourself (Install, Restart now, the Store's Update button)
+still works.
 
 The state lives in /var/lib/raye-update/state.json, readable by everyone.
 docs/state.md describes every key.
@@ -124,6 +128,11 @@ SETTINGS_APP = "application://org.raye.settings.desktop"
 MIN_BATTERY = 40
 WEEK = 7 * 24 * 3600
 MAX_PAUSE_WEEKS = 5
+# Raye's own packages install at the restart, like the rest of the system.
+# Off in the tests that follow the install in use with a Raye package as
+# the example (tests/test_system_restart.py has it on).
+RAYE_IS_SYSTEM = True
+NOT_PAUSED = 3                # `raye-update paused`: never 0 (paused) or 1 (a crash)
 MAX_ACTIVE_SPAN = 18          # hours, as on Windows
 MAX_SCHEDULE = 7 * 24 * 3600  # a picked restart time is at most a week ahead
 MAX_ATTEMPTS = 3              # boots that may try to finish one install
@@ -2463,6 +2472,11 @@ def offline_names(pending):
     def base(name):
         return name.split(":", 1)[0]
     offline = {p["name"] for p in pending if OFFLINE_PACKAGES.match(base(p["name"]))}
+    # Raye's own packages are the system (apps are the Store's, since 1.0.13):
+    # never an install "that needs no restart" (owner, 2026-12-18; raye-store and
+    # raye-windows-ui showed "Installing, no restart needed" and sat at 0 %)
+    if RAYE_IS_SYSTEM:
+        offline |= {p["name"] for p in pending if is_raye(p)}
     sources = package_sources({base(p["name"]) for p in pending if p["name"] not in offline})
     offline |= {p["name"] for p in pending
                 if OFFLINE_SOURCES.match(sources.get(base(p["name"]), ""))}
@@ -3903,6 +3917,7 @@ def _run_auto(state, command, now):
             repair_dpkg()
         state.phase, state.installPercent = ("ready" if state.readyId else "idle"), 0
     if is_paused(state, now):
+        take_check_asked(now)       # not read as a person's check once the pause is over
         state.phase = "paused"
         save_run(state)
         return 0
@@ -4181,6 +4196,12 @@ def main(argv):
         # only reads /etc, so no root: a check that asks for a password is a
         # check nobody runs
         return archive_check(args)
+    if command == "paused":
+        state = load()
+        if is_paused(state):
+            print("paused until " + time.strftime("%Y-%m-%d %H:%M", time.localtime(state.pausedUntil)))
+            return 0
+        return NOT_PAUSED
     if command == "diagnostic":
         # for anyone: the state is readable by all, the log needs root
         sys.stdout.write(diagnostic(load()))
@@ -4320,6 +4341,8 @@ def run_live(args, now):
     if args not in ([], ["auto"], ["now"]):
         print("raye-update: install-live [auto|now]", file=sys.stderr)
         return 2
+    if args != ["now"] and is_paused(load(), now):
+        return 0                    # a pause stops the install that follows a download
     with live_lock() as held:
         if held is None:
             return 0                # one install at a time

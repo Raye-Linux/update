@@ -1,3 +1,23 @@
+raye-update (1.0.14) resolute; urgency=high
+
+  * Raye 3.0: a pause stops every download and install. Before, only Raye
+    Update stopped: apt's daily download of every upgradeable package, the
+    daily unattended-upgrades run (60 packages, 10 minutes at full CPU in
+    the VM test) and the Store's daily app update went on while updates were
+    paused. They now ask the new `raye-update paused` (no root; exit 0 while
+    paused, 3 if not, anything else means "run") before they start, through
+    ExecCondition drop-ins on apt-daily.service, apt-daily-upgrade.service
+    and the Store's raye-store-autoupdate.service, and apt's own
+    Download-Upgradeable-Packages is off (Raye Update downloads itself). The
+    install that follows a download and a "Check for updates" asked during a
+    pause do nothing either. What you press yourself (Install, Restart now,
+    the Store's Update button) still works.
+  * Raye's own packages (raye-store, raye-windows-ui, raye-settings...) are
+    the system: they download and install at the restart, never as an
+    install "that needs no restart".
+
+ -- techoraye <190692880+techoraye@users.noreply.github.com>  Fri, 18 Dec 2026 00:45:00 +0000
+
 raye-update (1.0.13) resolute; urgency=high
 
   * Raye 2.5: app updates belong to the Store. Raye Update lists and

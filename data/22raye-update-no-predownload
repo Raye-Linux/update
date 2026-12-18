@@ -1,0 +1,3 @@
+// Raye Update downloads the updates itself, and not while paused: apt's own
+// daily download of every upgradeable package ignored the pause.
+APT::Periodic::Download-Upgradeable-Packages "0";

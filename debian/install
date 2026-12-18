@@ -19,3 +19,7 @@ docs/state.md usr/share/doc/raye-update
 data/60-raye-update-ac.rules usr/lib/udev/rules.d
 docs/insider.md usr/share/doc/raye-update
 data/80raye-update-restart etc/apt/apt.conf.d
+data/system-apt-daily.service.d-raye-update-pause.conf usr/lib/systemd/system/apt-daily.service.d
+data/system-apt-daily-upgrade.service.d-raye-update-pause.conf usr/lib/systemd/system/apt-daily-upgrade.service.d
+data/user-raye-store-autoupdate.service.d-raye-update-pause.conf usr/lib/systemd/user/raye-store-autoupdate.service.d
+data/22raye-update-no-predownload etc/apt/apt.conf.d

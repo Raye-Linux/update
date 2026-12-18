@@ -37,6 +37,7 @@ def quiet_check(monkeypatch, tmp_path):
     monkeypatch.setattr(ru, "_HELD", [])
     monkeypatch.setattr(ru, "_HELD_NAMES", [])
     monkeypatch.setattr(ru, "ASK_RESTART", False)
+    monkeypatch.setattr(ru, "RAYE_IS_SYSTEM", False)
 
 
 def fixture(name):
