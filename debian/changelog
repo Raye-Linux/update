@@ -1,3 +1,11 @@
+raye-update (3.0.0~alpha1) resolute; urgency=medium
+
+  * Raye 3.0: build and ship the standalone Rust updater binary
+    (/usr/bin/raye-update-rs) with NDJSON IPC streaming alongside the
+    existing Python raye-update fallback for VM A/B verification.
+
+ -- techoraye <190692880+techoraye@users.noreply.github.com>  Fri, 18 Dec 2026 08:30:00 +0000
+
 raye-update (1.0.13) resolute; urgency=high
 
   * Raye 2.5: app updates belong to the Store. Raye Update lists and

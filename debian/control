@@ -8,9 +8,9 @@ Rules-Requires-Root: no
 Vcs-Git: https://github.com/Raye-Linux/update.git
 
 Package: raye-update
-Architecture: all
+Architecture: any
 Depends: python3, apt, network-manager, libnotify-bin, polkitd, pkexec,
-         libglib2.0-bin, ${misc:Depends}
+         libglib2.0-bin, ${shlibs:Depends}, ${misc:Depends}
 Recommends: fwupd, plymouth
 Description: Raye Linux system updates
  Looks for system and firmware updates in the background and downloads
@@ -20,3 +20,6 @@ Description: Raye Linux system updates
  boot screen and a snapshot taken right before, so nothing installs on
  its own. Updates can be paused for up to five weeks, and the PC never
  restarts on its own during your active hours.
+ .
+ Includes the Raye 3.0 standalone Rust updater and NDJSON IPC daemon
+ (/usr/bin/raye-update-rs) alongside the Python implementation.

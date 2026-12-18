@@ -41,3 +41,10 @@ dbg_macro = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
 unwrap_in_result = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
