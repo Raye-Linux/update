@@ -26,16 +26,23 @@ fn main() -> ExitCode {
     let mut sub_flags: Vec<String> = Vec::new();
 
     for arg in env::args().skip(1) {
-        if positional.is_empty() {
-            match arg.as_str() {
-                "--dry-run" => dry_run = true,
-                "--json" => json_mode = true,
-                "-h" | "--help" => {
-                    let _ = write_usage(&mut io::stdout().lock());
-                    return ExitCode::SUCCESS;
-                }
-                _ => positional.push(arg),
+        match arg.as_str() {
+            "--dry-run" => {
+                dry_run = true;
+                continue;
             }
+            "--json" => {
+                json_mode = true;
+                continue;
+            }
+            "-h" | "--help" if positional.is_empty() => {
+                let _ = write_usage(&mut io::stdout().lock());
+                return ExitCode::SUCCESS;
+            }
+            _ => {}
+        }
+        if positional.is_empty() {
+            positional.push(arg);
         } else {
             sub_flags.push(arg);
         }
@@ -58,8 +65,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "status" => cmd_status(sys, json_mode),
+        "paused" => cmd_paused(sys, json_mode),
         "check" => cmd_check(sys, &sub_flags, json_mode),
-        "apply" => cmd_apply(sys, &sub_flags, json_mode),
+        "apply" | "upgrade" => cmd_apply(sys, &sub_flags, json_mode),
         "repair" => cmd_repair(sys, json_mode),
         "rollback" => cmd_rollback(sys, &sub_flags, dry_run, json_mode),
         "arm" => cmd_arm(sys, &sub_flags, json_mode),
@@ -115,6 +123,34 @@ fn cmd_status(sys: &dyn SystemBoundary, json_mode: bool) -> ExitCode {
             state.checked_everything
         );
         ExitCode::SUCCESS
+    }
+}
+
+fn cmd_paused(sys: &dyn SystemBoundary, json_mode: bool) -> ExitCode {
+    const NOT_PAUSED: u8 = 10;
+    let state = load_state(sys);
+    let paused = state.paused_until > sys.now_unix();
+    let mut out = io::stdout().lock();
+    if json_mode {
+        let _ = write_json_line(
+            &mut out,
+            &RpcMessage::Response {
+                id: None,
+                response: RpcResponse::Ok {
+                    data: serde_json::json!({
+                        "paused": paused,
+                        "pausedUntil": state.paused_until,
+                    }),
+                },
+            },
+        );
+    } else if paused {
+        let _ = writeln!(out, "paused until {}", state.paused_until);
+    }
+    if paused {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(NOT_PAUSED)
     }
 }
 
@@ -516,8 +552,8 @@ fn write_usage<W: Write>(w: &mut W) -> io::Result<()> {
          \n\
          Primary commands:\n\
            check [--no-flatpak] [--no-firmware] [--auto]    Check APT, Flatpak (default on), and firmware\n\
-           apply [--mode live|offline|all] [--include-flatpak]  Apply updates (Flatpak opt-in)\n\
-           status                                           Show current state.json summary\n\
+           apply|upgrade [--mode live|offline|all] [--include-flatpak]  Apply updates (Flatpak opt-in)\n\
+           status | paused                                  Show current state.json summary or pause status\n\
            repair                                           Heal interrupted dpkg/APT state safely\n\
            rollback [--snapshot-id ID] [--dry-run]          Prepare Snapper rollback to pre-update snapshot\n\
            serve                                            Run NDJSON IPC loop on stdin/stdout\n\

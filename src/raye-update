@@ -9,18 +9,33 @@ rust_bin=${RAYE_UPDATE_RS_BIN:-/usr/bin/raye-update-rs}
 updater_conf=${RAYE_UPDATER_CONF:-/etc/raye/updater.conf}
 
 use_rust=${RAYE_USE_RUST_UPDATER:-0}
-if [ "$use_rust" != "1" ] && [ -r "$updater_conf" ]; then
+if [ "${RAYE_USE_PYTHON_UPDATER:-0}" = "1" ]; then
+    use_rust=0
+elif [ "$use_rust" != "1" ] && [ -r "$updater_conf" ]; then
     if grep -Eq '^[[:space:]]*RAYE_USE_RUST_UPDATER=1[[:space:]]*$' "$updater_conf"; then
         use_rust=1
     fi
 fi
 
-# Opt-in A/B delegation to the standalone Rust updater when enabled and present.
+# Opt-in A/B delegation to the standalone Rust updater when enabled and present
+# (RAYE_USE_PYTHON_UPDATER=1 always forces the legacy Python path).
 if [ "$use_rust" = "1" ] && [ -x "$rust_bin" ]; then
-    case "${1:-status}" in
-        status|archive-check|diagnostic|serve|-h|--help) exec "$rust_bin" "$@" ;;
-        check|apply|repair|rollback|arm|disarm|pause|resume|active-hours|auto-restart|channel)
-            if [ "${1:-}" = channel ] && [ "${2:-status}" = status ]; then
+    is_dry_run=0
+    first_cmd=""
+    for arg in "$@"; do
+        case "$arg" in
+            --dry-run) is_dry_run=1 ;;
+            --json) ;;
+            *) if [ -z "$first_cmd" ]; then first_cmd="$arg"; fi ;;
+        esac
+    done
+    case "${first_cmd:-status}" in
+        status|paused|archive-check|diagnostic|serve|-h|--help) exec "$rust_bin" "$@" ;;
+        check|apply|upgrade|repair|rollback|arm|disarm|pause|resume|active-hours|auto-restart|channel)
+            if [ "$is_dry_run" -eq 1 ]; then
+                exec "$rust_bin" "$@"
+            fi
+            if [ "${first_cmd}" = channel ] && [ "${2:-status}" = status ]; then
                 exec "$rust_bin" "$@"
             fi
             if [ "$(id -u)" -eq 0 ]; then

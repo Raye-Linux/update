@@ -48,6 +48,7 @@ pub enum RpcRequest {
         #[serde(default = "default_true", rename = "userRequested")]
         user_requested: bool,
     },
+    #[serde(alias = "upgrade")]
     Apply {
         #[serde(default)]
         mode: ApplyMode,
