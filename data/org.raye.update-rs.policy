@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Raye Linux</vendor>
+  <action id="org.raye.update.rs">
+    <description>Run Raye Linux Rust updater (apply, repair, rollback, schedule)</description>
+    <description xml:lang="fr">Exécuter le gestionnaire de mises à jour Raye Rust (appliquer, réparer, restaurer, planifier)</description>
+    <message>Updating or repairing this PC needs your permission</message>
+    <message xml:lang="fr">Mettre à jour ou réparer ce PC demande votre autorisation</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/raye-update-rs</annotate>
+  </action>
+</policyconfig>

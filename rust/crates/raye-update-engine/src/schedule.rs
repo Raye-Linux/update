@@ -11,7 +11,8 @@ use raye_update_core::state::{ActiveHours, ArmedAction, ArmedPlan, Phase, Update
 use raye_update_sys::traits::{CommandSpec, SystemBoundary};
 
 use crate::store::{
-    load_state, save_state, OFFLINE_LINK_PATH, OFFLINE_TARGET_PATH, REBOOT_PKGS_PATH,
+    load_state, require_root_or_elevation, save_state, OFFLINE_LINK_PATH, OFFLINE_TARGET_PATH,
+    REBOOT_PKGS_PATH,
 };
 
 pub const ARCHIVE_SOURCE_PATH: &str = "/etc/apt/sources.list.d/raye.sources";
@@ -24,11 +25,7 @@ pub fn arm_offline(
     then: ArmedAction,
     at: u64,
 ) -> Result<UpdateState> {
-    if !sys.is_root() {
-        return Err(UpdateError::PermissionDenied {
-            detail: "arm requires root privileges".to_owned(),
-        });
-    }
+    require_root_or_elevation(sys, "arm")?;
     let mut state = load_state(sys);
     if state.ready_id.is_empty() {
         return Err(UpdateError::Operation {
@@ -64,11 +61,7 @@ pub fn arm_offline(
 
 /// Disarms a pending offline start-up update.
 pub fn disarm_offline(sys: &dyn SystemBoundary) -> Result<UpdateState> {
-    if !sys.is_root() {
-        return Err(UpdateError::PermissionDenied {
-            detail: "disarm requires root privileges".to_owned(),
-        });
-    }
+    require_root_or_elevation(sys, "disarm")?;
     if sys.read_symlink(OFFLINE_LINK_PATH).as_deref() == Some(OFFLINE_TARGET_PATH) {
         sys.remove_file_if_exists(OFFLINE_LINK_PATH)?;
     }
@@ -146,11 +139,7 @@ pub fn current_channel(sys: &dyn SystemBoundary) -> UpdateChannel {
 }
 
 pub fn set_channel(sys: &dyn SystemBoundary, channel: UpdateChannel) -> Result<UpdateChannel> {
-    if !sys.is_root() {
-        return Err(UpdateError::PermissionDenied {
-            detail: "changing update channel requires root privileges".to_owned(),
-        });
-    }
+    require_root_or_elevation(sys, "channel set")?;
     let before = current_channel(sys);
     if channel == UpdateChannel::Stable {
         sys.remove_file_if_exists(INSIDER_SOURCE_PATH)?;

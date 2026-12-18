@@ -4,9 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{UpdateError, Result};
 
-/// Pinned Raye archive primary GPG key fingerprints (40 uppercase hex chars each).
-/// Empty until the production release archive key is published (`docs/archive.md`).
-pub const ARCHIVE_FINGERPRINTS: &[&str] = &[];
+/// Pinned Raye Linux official archive primary GPG key fingerprints (40 uppercase hex chars).
+pub const ARCHIVE_FINGERPRINTS: &[&str] = &["EA7369D4C3A310B2DF3DFC16D3AA2E625DDE161E"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -383,5 +382,35 @@ fpr:::::::::FEDCBA9876543210FEDCBA9876543210FEDCBA98:
         let report = evaluate_archive(cfg, &[pin], true);
         assert!(report.problems.is_empty());
         assert!(report.notes.is_empty());
+    }
+
+    #[test]
+    fn official_pinned_fingerprint_accepts_valid_and_rejects_mismatch_or_missing() {
+        let valid_cfg = ArchiveConfig {
+            source: "/etc/apt/sources.list.d/raye.sources".to_owned(),
+            exists: true,
+            uris: vec!["mirror+file:/etc/apt/mirrors/raye.list".to_owned()],
+            addresses: vec!["https://dl.rayelinux.com/apt/".to_owned()],
+            keyring: Some("/usr/share/keyrings/raye-archive-keyring.gpg".to_owned()),
+            keyring_exists: true,
+            keyring_fingerprints: Some(vec![
+                "EA7369D4C3A310B2DF3DFC16D3AA2E625DDE161E".to_owned(),
+            ]),
+        };
+        let ok = evaluate_archive(valid_cfg.clone(), ARCHIVE_FINGERPRINTS, false);
+        assert!(ok.problems.is_empty());
+        assert!(ok.notes.is_empty());
+
+        let mut mismatch_cfg = valid_cfg.clone();
+        mismatch_cfg.keyring_fingerprints =
+            Some(vec!["0000000000000000000000000000000000000000".to_owned()]);
+        let wrong = evaluate_archive(mismatch_cfg, ARCHIVE_FINGERPRINTS, false);
+        assert_eq!(wrong.problems, vec![ArchiveProblem::WrongKey]);
+
+        let mut missing_cfg = valid_cfg;
+        missing_cfg.keyring_exists = false;
+        missing_cfg.keyring_fingerprints = None;
+        let missing = evaluate_archive(missing_cfg, ARCHIVE_FINGERPRINTS, false);
+        assert_eq!(missing.problems, vec![ArchiveProblem::KeyMissing]);
     }
 }

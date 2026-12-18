@@ -14,8 +14,10 @@ use serde::{Deserialize, Serialize};
 use crate::events::EngineEvent;
 use crate::repair::run_repair;
 use crate::store::{
-    base_apt_opts, collect_offline_pins, load_state, mark_reboot_required, save_run_state,
-    write_pins_file, FIRMWARE_CACHE_DIR, LIVE_PINS_PATH, OFFLINE_LINK_PATH, RAYE_TPM_BIN,
+    base_apt_opts, collect_offline_pins, load_state, mark_reboot_required,
+    require_root_or_elevation, save_run_state, wait_for_package_locks, write_pins_file,
+    DEFAULT_LOCK_BASE_BACKOFF_MS, DEFAULT_LOCK_RETRIES, FIRMWARE_CACHE_DIR, LIVE_PINS_PATH,
+    OFFLINE_LINK_PATH, RAYE_TPM_BIN,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,11 +76,7 @@ where
     if cancel.is_cancelled() {
         return Err(UpdateError::Cancelled);
     }
-    if !sys.is_root() {
-        return Err(UpdateError::PermissionDenied {
-            detail: "applying updates requires root privileges (run via pkexec)".to_owned(),
-        });
-    }
+    require_root_or_elevation(sys, "apply")?;
 
     let preflight = sys.probe_preflight()?;
     for w in &preflight.warnings {
@@ -89,11 +87,21 @@ where
     }
 
     if preflight.dpkg_lock == DpkgLockState::Busy {
-        return Err(UpdateError::LockBusy {
-            detail: "another package manager holds the dpkg lock".to_owned(),
-        });
+        let acquired = wait_for_package_locks(
+            sys,
+            DEFAULT_LOCK_RETRIES,
+            DEFAULT_LOCK_BASE_BACKOFF_MS,
+            cancel,
+            &mut on_event,
+        )?;
+        if !acquired {
+            return Err(UpdateError::LockBusy {
+                detail: "package manager lock remained held after bounded backoff".to_owned(),
+            });
+        }
     }
 
+    let preflight = sys.probe_preflight()?;
     let wait = preflight.wait_reason(opts.user_requested);
     if wait != WaitReason::None && opts.mode != ApplyMode::Offline {
         let mut state = load_state(sys);

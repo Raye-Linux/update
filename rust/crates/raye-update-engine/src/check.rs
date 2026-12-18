@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::events::EngineEvent;
 use crate::store::{
-    base_apt_opts, load_state, load_store_owned_names, save_run_state, write_pins_file,
-    STORE_PINS_PATH,
+    base_apt_opts, load_state, load_store_owned_names, save_run_state, wait_for_package_locks,
+    write_pins_file, DEFAULT_LOCK_BASE_BACKOFF_MS, DEFAULT_LOCK_RETRIES, STORE_PINS_PATH,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +89,30 @@ where
     }
 
     let wait = preflight.wait_reason(opts.user_requested);
-    if wait == WaitReason::Busy || (!opts.user_requested && wait != WaitReason::None) {
+    if wait == WaitReason::Busy {
+        let acquired = wait_for_package_locks(
+            sys,
+            DEFAULT_LOCK_RETRIES,
+            DEFAULT_LOCK_BASE_BACKOFF_MS,
+            cancel,
+            &mut on_event,
+        )?;
+        if !acquired {
+            state.phase = Phase::Waiting;
+            state.wait_reason = WaitReason::Busy;
+            save_run_state(sys, &mut state)?;
+            on_event(EngineEvent::Phase {
+                phase: Phase::Waiting,
+                percent: 0,
+                message: "Check deferred (busy)".to_owned(),
+            });
+            return Ok(CheckResult {
+                state,
+                flatpak_pending: Vec::new(),
+                preflight,
+            });
+        }
+    } else if !opts.user_requested && wait != WaitReason::None {
         state.phase = Phase::Waiting;
         state.wait_reason = wait;
         save_run_state(sys, &mut state)?;

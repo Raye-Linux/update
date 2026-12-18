@@ -24,6 +24,14 @@ pub enum EngineEvent {
         snapshot_id: Option<String>,
         ok: bool,
     },
+    #[serde(rename = "waiting_for_lock")]
+    WaitingForLock {
+        attempt: u32,
+        max_attempts: u32,
+        wait_ms: u64,
+        lock_path: String,
+        message: String,
+    },
     Warning {
         code: String,
         message: String,

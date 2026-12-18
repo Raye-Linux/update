@@ -18,6 +18,14 @@ pub enum ErrorCode {
     Busy,
     Validation,
     Cancelled,
+    #[serde(rename = "elevation_denied")]
+    ElevationDenied,
+    #[serde(rename = "elevation_unavailable")]
+    ElevationUnavailable,
+    #[serde(rename = "rollback_unavailable")]
+    RollbackUnavailable,
+    #[serde(rename = "rollback_failed")]
+    RollbackFailed,
 }
 
 impl ErrorCode {
@@ -37,6 +45,10 @@ impl ErrorCode {
             Self::Busy => "busy",
             Self::Validation => "validation",
             Self::Cancelled => "cancelled",
+            Self::ElevationDenied => "elevation_denied",
+            Self::ElevationUnavailable => "elevation_unavailable",
+            Self::RollbackUnavailable => "rollback_unavailable",
+            Self::RollbackFailed => "rollback_failed",
         }
     }
 
@@ -44,7 +56,12 @@ impl ErrorCode {
     pub const fn is_recoverable(self) -> bool {
         matches!(
             self,
-            Self::NoInternet | Self::Server | Self::Busy | Self::Interrupted | Self::Cancelled
+            Self::NoInternet
+                | Self::Server
+                | Self::Busy
+                | Self::Interrupted
+                | Self::Cancelled
+                | Self::ElevationDenied
         )
     }
 }
@@ -57,6 +74,12 @@ pub enum UpdateError {
 
     #[error("permission denied: {detail}")]
     PermissionDenied { detail: String },
+
+    #[error("privilege elevation denied: {detail}")]
+    ElevationDenied { detail: String },
+
+    #[error("privilege elevation unavailable: {detail}")]
+    ElevationUnavailable { detail: String },
 
     #[error("package manager is busy: {detail}")]
     LockBusy { detail: String },
@@ -124,7 +147,11 @@ impl UpdateError {
     #[must_use]
     pub fn code(&self) -> ErrorCode {
         match self {
-            Self::Validation { .. } | Self::PermissionDenied { .. } => ErrorCode::Validation,
+            Self::Validation { .. } => ErrorCode::Validation,
+            Self::PermissionDenied { .. } | Self::ElevationDenied { .. } => {
+                ErrorCode::ElevationDenied
+            }
+            Self::ElevationUnavailable { .. } => ErrorCode::ElevationUnavailable,
             Self::LockBusy { .. } => ErrorCode::Busy,
             Self::Preflight { code, .. } | Self::Operation { code, .. } => *code,
             Self::ProtectedPackageRemoval { .. } => ErrorCode::RepairFailed,

@@ -24,7 +24,9 @@ pub struct MockCommandRule {
 struct FakeSnapshotState {
     enabled: bool,
     next_id: u32,
+    last_pre_id: Option<String>,
     created: Vec<(String, String)>,
+    rollbacks: Vec<(String, bool)>,
 }
 
 /// Deterministic in-memory [`SnapshotHook`] simulating Btrfs/Snapper restore points.
@@ -40,7 +42,9 @@ impl FakeSnapshotHook {
             state: Mutex::new(FakeSnapshotState {
                 enabled,
                 next_id: 100,
+                last_pre_id: None,
                 created: Vec::new(),
+                rollbacks: Vec::new(),
             }),
         }
     }
@@ -51,6 +55,23 @@ impl FakeSnapshotHook {
             .lock()
             .map_err(|_| UpdateError::io("FakeSnapshotHook", "lock", "poisoned"))?;
         Ok(st.created.clone())
+    }
+
+    pub fn set_last_pre_snapshot(&self, id: Option<String>) -> Result<()> {
+        let mut st = self
+            .state
+            .lock()
+            .map_err(|_| UpdateError::io("FakeSnapshotHook", "lock", "poisoned"))?;
+        st.last_pre_id = id;
+        Ok(())
+    }
+
+    pub fn recorded_rollbacks(&self) -> Result<Vec<(String, bool)>> {
+        let st = self
+            .state
+            .lock()
+            .map_err(|_| UpdateError::io("FakeSnapshotHook", "lock", "poisoned"))?;
+        Ok(st.rollbacks.clone())
     }
 }
 
@@ -69,6 +90,7 @@ impl SnapshotHook for FakeSnapshotHook {
         }
         let id = st.next_id.to_string();
         st.next_id = st.next_id.saturating_add(1);
+        st.last_pre_id = Some(id.clone());
         st.created.push((format!("pre:{id}"), description.to_owned()));
         Ok(Some(id))
     }
@@ -87,6 +109,43 @@ impl SnapshotHook for FakeSnapshotHook {
             .push((format!("post:{id}(pre={pre_id})"), description.to_owned()));
         Ok(Some(id))
     }
+
+    fn read_last_pre_snapshot(&self) -> Result<Option<String>> {
+        let st = self
+            .state
+            .lock()
+            .map_err(|_| UpdateError::io("FakeSnapshotHook", "lock", "poisoned"))?;
+        Ok(st.last_pre_id.clone())
+    }
+
+    fn prepare_rollback(&self, snapshot_id: &str, dry_run: bool) -> Result<String> {
+        if snapshot_id.is_empty() || !snapshot_id.chars().all(|c| c.is_ascii_digit()) {
+            return Err(UpdateError::validation(
+                "snapshot_id",
+                "snapshot ID must be a non-empty unsigned integer",
+            ));
+        }
+        let mut st = self
+            .state
+            .lock()
+            .map_err(|_| UpdateError::io("FakeSnapshotHook", "lock", "poisoned"))?;
+        if !st.enabled {
+            return Err(UpdateError::Operation {
+                code: raye_update_core::error::ErrorCode::RollbackUnavailable,
+                detail: "Snapper is not configured on this system".to_owned(),
+            });
+        }
+        st.rollbacks.push((snapshot_id.to_owned(), dry_run));
+        if dry_run {
+            Ok(format!(
+                "dry-run: would run `snapper --no-dbus -c root rollback {snapshot_id}`"
+            ))
+        } else {
+            Ok(format!(
+                "Prepared Btrfs rollback to Snapper snapshot #{snapshot_id}; reboot to apply"
+            ))
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -94,7 +153,12 @@ struct FakeState {
     now_unix: u64,
     local_hour: u8,
     is_root: bool,
+    pkexec_available: bool,
     preflight: PreflightReport,
+    held_lock_path: Option<String>,
+    /// Number of `sleep_ms` retries after which `held_lock_path` automatically clears (None = stays held).
+    release_lock_after_sleeps: Option<u32>,
+    sleep_calls: u32,
     dpkg_journal_dirty: bool,
     files: BTreeMap<String, Vec<u8>>,
     symlinks: BTreeMap<String, String>,
@@ -230,7 +294,11 @@ Inst linux-image-7.3.8-raye (7.3.8-1 Raye:resolute [amd64])
                 now_unix: 1_797_600_000,
                 local_hour: 14,
                 is_root: true,
+                pkexec_available: true,
                 preflight,
+                held_lock_path: None,
+                release_lock_after_sleeps: None,
+                sleep_calls: 0,
                 dpkg_journal_dirty: false,
                 files,
                 symlinks: BTreeMap::new(),
@@ -263,7 +331,41 @@ Inst linux-image-7.3.8-raye (7.3.8-1 Raye:resolute [amd64])
     pub fn set_dpkg_lock(&self, lock_state: DpkgLockState) -> Result<()> {
         let mut st = self.lock()?;
         st.preflight.dpkg_lock = lock_state;
+        st.held_lock_path = match lock_state {
+            DpkgLockState::Busy => Some("/var/lib/dpkg/lock-frontend".to_owned()),
+            DpkgLockState::Free => None,
+        };
+        st.release_lock_after_sleeps = None;
         Ok(())
+    }
+
+    /// Simulates a specific APT/dpkg lock held for `release_after_sleeps` backoff cycles
+    /// (`None` keeps it held until timeout).
+    pub fn set_transient_lock(
+        &self,
+        lock_path: impl Into<String>,
+        release_after_sleeps: Option<u32>,
+    ) -> Result<()> {
+        let mut st = self.lock()?;
+        st.preflight.dpkg_lock = DpkgLockState::Busy;
+        st.held_lock_path = Some(lock_path.into());
+        st.release_lock_after_sleeps = release_after_sleeps;
+        st.sleep_calls = 0;
+        Ok(())
+    }
+
+    pub fn set_pkexec_available(&self, available: bool) -> Result<()> {
+        let mut st = self.lock()?;
+        st.pkexec_available = available;
+        Ok(())
+    }
+
+    pub fn set_last_pre_snapshot(&self, id: Option<String>) -> Result<()> {
+        self.snapshots.set_last_pre_snapshot(id)
+    }
+
+    pub fn recorded_rollbacks(&self) -> Result<Vec<(String, bool)>> {
+        self.snapshots.recorded_rollbacks()
     }
 
     pub fn set_dpkg_journal_dirty(&self, dirty: bool) -> Result<()> {
@@ -313,6 +415,10 @@ impl SystemBoundary for FakeSystem {
         self.lock().map(|s| s.is_root).unwrap_or(false)
     }
 
+    fn pkexec_available(&self) -> bool {
+        self.lock().map(|s| s.pkexec_available).unwrap_or(false)
+    }
+
     fn probe_preflight(&self) -> Result<PreflightReport> {
         let st = self.lock()?;
         Ok(st.preflight.clone())
@@ -320,8 +426,35 @@ impl SystemBoundary for FakeSystem {
 
     fn check_dpkg_lock(&self) -> DpkgLockState {
         self.lock()
-            .map(|s| s.preflight.dpkg_lock)
+            .map(|s| {
+                if s.held_lock_path.is_some() || s.preflight.dpkg_lock == DpkgLockState::Busy {
+                    DpkgLockState::Busy
+                } else {
+                    DpkgLockState::Free
+                }
+            })
             .unwrap_or(DpkgLockState::Free)
+    }
+
+    fn held_lock_path(&self) -> Option<String> {
+        let st = self.lock().ok()?;
+        st.held_lock_path.clone().or_else(|| {
+            (st.preflight.dpkg_lock == DpkgLockState::Busy)
+                .then(|| "/var/lib/dpkg/lock-frontend".to_owned())
+        })
+    }
+
+    fn sleep_ms(&self, _ms: u64) {
+        if let Ok(mut st) = self.lock() {
+            st.sleep_calls = st.sleep_calls.saturating_add(1);
+            if let Some(limit) = st.release_lock_after_sleeps {
+                if st.sleep_calls >= limit {
+                    st.held_lock_path = None;
+                    st.preflight.dpkg_lock = DpkgLockState::Free;
+                    st.release_lock_after_sleeps = None;
+                }
+            }
+        }
     }
 
     fn dpkg_journal_dirty(&self) -> bool {

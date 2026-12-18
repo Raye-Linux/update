@@ -98,5 +98,16 @@ fn ndjson_serve_handles_check_apply_malformed_oversized_and_cancel() -> Result<(
         )
     }));
 
+    // Rollback over NDJSON IPC uses the last pre-update snapshot from apply (id=100)!
+    let mut rb_out = Vec::new();
+    let mut rb_session = DaemonSession::new(&sys);
+    rb_session.serve_streams(
+        Cursor::new("{\"id\":\"5\",\"cmd\":\"rollback\",\"dryRun\":true}\n"),
+        &mut rb_out,
+    )?;
+    let rb_text = String::from_utf8_lossy(&rb_out);
+    assert!(rb_text.contains("\"snapshotId\":\"100\""));
+    assert!(rb_text.contains("\"stage\":\"rollback\""));
+
     Ok(())
 }

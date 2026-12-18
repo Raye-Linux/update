@@ -11,6 +11,7 @@ use raye_update_engine::apply::{run_apply, ApplyMode, ApplyOptions};
 use raye_update_engine::check::{run_check, CheckOptions};
 use raye_update_engine::events::EngineEvent;
 use raye_update_engine::repair::run_repair;
+use raye_update_engine::rollback::{run_rollback, RollbackOptions};
 use raye_update_engine::schedule::{
     arm_offline, current_channel, disarm_offline, run_archive_check, set_channel,
 };
@@ -349,5 +350,112 @@ fn arm_disarm_channel_and_archive_check_work_end_to_end() -> TestResult {
 
     let pinned_ok = run_archive_check(&sys, None, None, Some(&[pin]), true);
     assert!(pinned_ok.problems.is_empty());
+    Ok(())
+}
+
+#[test]
+fn lock_contention_emits_waiting_for_lock_events_and_supports_recovery_and_timeout() -> TestResult {
+    // 1) Transient lock on /var/lib/apt/lists/lock clears after 2 retries -> recovers cleanly!
+    let sys_recover = FakeSystem::realistic_raye_fixture();
+    sys_recover.set_transient_lock("/var/lib/apt/lists/lock", Some(2))?;
+    let cancel = CancellationToken::new();
+    let mut lock_events = Vec::new();
+    let res = run_check(&sys_recover, CheckOptions::default(), &cancel, |e| {
+        if let EngineEvent::WaitingForLock {
+            attempt, lock_path, ..
+        } = e
+        {
+            lock_events.push((attempt, lock_path));
+        }
+    })?;
+    assert_eq!(res.state.phase, Phase::Ready);
+    assert_eq!(lock_events.len(), 2);
+    assert_eq!(
+        lock_events.first().map(|(_, p)| p.as_str()),
+        Some("/var/lib/apt/lists/lock")
+    );
+
+    // 2) Permanent lock on /var/lib/dpkg/lock-frontend -> exhausts bounded retries & fails explicitly!
+    let sys_timeout = FakeSystem::realistic_raye_fixture();
+    sys_timeout.set_transient_lock("/var/lib/dpkg/lock-frontend", None)?;
+    let mut timeout_events = 0usize;
+    let err = run_apply(&sys_timeout, ApplyOptions::default(), &cancel, |e| {
+        if matches!(e, EngineEvent::WaitingForLock { .. }) {
+            timeout_events = timeout_events.saturating_add(1);
+        }
+    });
+    assert!(matches!(err, Err(UpdateError::LockBusy { .. })));
+    assert_eq!(timeout_events, 5);
+    Ok(())
+}
+
+#[test]
+fn unprivileged_apply_and_repair_emit_structured_elevation_errors() -> TestResult {
+    let sys = FakeSystem::realistic_raye_fixture();
+    sys.set_is_root(false)?;
+    sys.set_pkexec_available(true)?;
+    let cancel = CancellationToken::new();
+
+    let err_denied = run_apply(&sys, ApplyOptions::default(), &cancel, |_| {});
+    assert!(matches!(err_denied, Err(UpdateError::ElevationDenied { .. })));
+    assert_eq!(
+        err_denied.err().map(|e| e.code()),
+        Some(ErrorCode::ElevationDenied)
+    );
+
+    sys.set_pkexec_available(false)?;
+    let err_unavail = run_repair(&sys, |_| {});
+    assert!(matches!(
+        err_unavail,
+        Err(UpdateError::ElevationUnavailable { .. })
+    ));
+    assert_eq!(
+        err_unavail.err().map(|e| e.code()),
+        Some(ErrorCode::ElevationUnavailable)
+    );
+    Ok(())
+}
+
+#[test]
+fn snapper_rollback_uses_last_pre_snapshot_and_supports_dry_run_and_apply() -> TestResult {
+    let sys = FakeSystem::realistic_raye_fixture();
+    sys.set_last_pre_snapshot(Some("142".to_owned()))?;
+
+    let mut events = Vec::new();
+    let dry = run_rollback(
+        &sys,
+        RollbackOptions {
+            snapshot_id: None,
+            dry_run: true,
+        },
+        |e| events.push(e),
+    )?;
+    assert_eq!(dry.snapshot_id, "142");
+    assert!(dry.dry_run);
+    assert!(!dry.prepared);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        EngineEvent::Snapshot {
+            stage: SnapshotStage::Rollback,
+            ok: true,
+            ..
+        }
+    )));
+
+    let live = run_rollback(
+        &sys,
+        RollbackOptions {
+            snapshot_id: None,
+            dry_run: false,
+        },
+        |_| {},
+    )?;
+    assert_eq!(live.snapshot_id, "142");
+    assert!(live.prepared);
+    assert!(live.reboot_required);
+    assert_eq!(
+        sys.recorded_rollbacks()?,
+        vec![("142".to_owned(), true), ("142".to_owned(), false)]
+    );
     Ok(())
 }
