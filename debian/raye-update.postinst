@@ -7,6 +7,11 @@ set -e
 # this very install rewrites the state: reload each running user manager and
 # start the watches again, or the "Updates are ready" notice would not come.
 if [ "$1" = configure ]; then
+    # 3.0.0~alpha1 and ~alpha2 put the Rust helper in /usr/bin, where Raye
+    # Settings ran it as the signed-in user and every check failed: a window
+    # opened before this upgrade still holds that old helper. Stopped here,
+    # Settings takes the root path at its next request. Never fails.
+    pkill -f '^/usr/bin/raye-update-rs( |$)' >/dev/null 2>&1 || true
     # an older Raye Update that installed part of a Raye source in use (0.5
     # to 1.0 Beta) left some PCs without a sign-in screen: the rest installs
     # at their next start, whatever start that is. Never waits, never fails.

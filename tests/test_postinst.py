@@ -97,3 +97,28 @@ def test_upgrade_checks_again_once_the_install_in_use_ends(tmp_path):
 def test_no_later_check_outside_configure(tmp_path):
     run(tmp_path, "abort-upgrade", "1.0.1")
     assert not (tmp_path / "run-calls").exists()
+
+
+def test_upgrade_stops_the_old_helper_settings_started_from_usr_bin(tmp_path):
+    # Settings ran /usr/bin/raye-update-rs as the signed-in user (3.0.0~alpha1
+    # and ~alpha2); a window opened before this upgrade would keep that old
+    # helper and keep failing until it is closed. Stopped here, Settings falls
+    # back to the root path at its next request.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    pk = tmp_path / "pkill-calls"
+    (bin_dir / "pkill").write_text(f'#!/bin/sh\necho "$*" >> {pk}\nexit 1\n')
+    for tool in ("systemctl", "systemd-run", "getent"):
+        (bin_dir / tool).write_text("#!/bin/sh\nexit 0\n")
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    script = tmp_path / "postinst"
+    script.write_text(POSTINST.read_text().replace("#DEBHELPER#", ""))
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
+               RAYE_USER_RUNTIME=str(tmp_path / "none"), RAYE_SYSTEMD_RUN=str(tmp_path / "none"),
+               RAYE_UPDATE="/bin/true")
+    subprocess.run(["sh", str(script), "configure"], env=env, check=True, timeout=30)
+    assert pk.read_text().strip() == "-f ^/usr/bin/raye-update-rs( |$)"
+    pk.unlink()
+    subprocess.run(["sh", str(script), "remove"], env=env, check=True, timeout=30)
+    assert not pk.exists()
