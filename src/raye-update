@@ -5,7 +5,7 @@
 # computer, see org.raye.update).
 set -eu
 libexec=${RAYE_UPDATE_LIBEXEC:-/usr/libexec/raye-update}
-rust_bin=${RAYE_UPDATE_RS_BIN:-/usr/bin/raye-update-rs}
+rust_bin=${RAYE_UPDATE_RS_BIN:-/usr/libexec/raye-update-rs}
 updater_conf=${RAYE_UPDATER_CONF:-/etc/raye/updater.conf}
 
 use_rust=${RAYE_USE_RUST_UPDATER:-0}

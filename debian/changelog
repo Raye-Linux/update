@@ -1,3 +1,13 @@
+raye-update (3.0.0~alpha3) resolute; urgency=high
+
+  * Raye 3.0.1: install the Rust helper as /usr/libexec/raye-update-rs.
+    Raye Settings ran it as the signed-in user whenever it sat in /usr/bin,
+    so checking and installing failed with "Permission denied" on
+    /var/lib/raye-update/state.json. Settings now goes back to the root
+    path through pkexec; the Rust helper stays opt-in.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Sat, 19 Dec 2026 12:40:00 +0000
+
 raye-update (3.0.0~alpha2) resolute; urgency=medium
 
   * Raye 3.0: the console texts of the switch to the Raye kernel no longer

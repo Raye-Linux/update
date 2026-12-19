@@ -22,4 +22,4 @@ Description: Raye Linux system updates
  restarts on its own during your active hours.
  .
  Includes the Raye 3.0 standalone Rust updater and NDJSON IPC daemon
- (/usr/bin/raye-update-rs) alongside the Python implementation.
+ (/usr/libexec/raye-update-rs) alongside the Python implementation.

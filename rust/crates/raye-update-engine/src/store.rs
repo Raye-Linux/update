@@ -21,7 +21,7 @@ pub fn require_root_or_elevation(sys: &dyn SystemBoundary, action: &str) -> Resu
     if sys.pkexec_available() {
         Err(UpdateError::ElevationDenied {
             detail: format!(
-                "'{action}' requires administrator privileges via Polkit (pkexec /usr/bin/raye-update-rs; action org.raye.update.rs)"
+                "'{action}' requires administrator privileges via Polkit (pkexec /usr/libexec/raye-update-rs; action org.raye.update.rs)"
             ),
         })
     } else {

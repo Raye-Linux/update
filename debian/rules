@@ -11,7 +11,7 @@ override_dh_auto_build:
 
 override_dh_auto_install:
 	install -Dm755 src/raye_update.py debian/raye-update/usr/libexec/raye-update
-	install -Dm755 rust/target/release/raye-update-rs debian/raye-update/usr/bin/raye-update-rs
+	install -Dm755 rust/target/release/raye-update-rs debian/raye-update/usr/libexec/raye-update-rs
 
 override_dh_auto_test:
 	python3 -m pytest -q tests
