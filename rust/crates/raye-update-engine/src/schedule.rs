@@ -1,8 +1,10 @@
+use serde::Serialize;
+
 use raye_update_core::archive::{
     channel_from_insider_source, evaluate_archive, parse_deb822, parse_gpg_primary_fingerprints,
     render_insider_source, ArchiveCheckReport, ArchiveConfig, UpdateChannel, ARCHIVE_FINGERPRINTS,
 };
-use raye_update_core::error::{ErrorCode, Result, UpdateError};
+use raye_update_core::error::{Result, UpdateError};
 use raye_update_core::policy::{
     valid_active_hours, MAX_PAUSE_WEEKS, MAX_SCHEDULE_SECS, WEEK_SECS,
 };
@@ -18,6 +20,16 @@ use crate::store::{
 pub const ARCHIVE_SOURCE_PATH: &str = "/etc/apt/sources.list.d/raye.sources";
 pub const ARCHIVE_MIRRORS_PATH: &str = "/etc/apt/mirrors/raye.list";
 pub const INSIDER_SOURCE_PATH: &str = "/etc/apt/sources.list.d/raye-insider.sources";
+pub const CHECK_ASKED_PATH: &str = "/run/raye-update/check-asked";
+pub const CHECK_SERVICE_UNIT: &str = "raye-update.service";
+pub const LIVE_INSTALL_NOW_UNIT: &str = "raye-update-live@now.service";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceTriggerResult {
+    pub unit: String,
+    pub triggered: bool,
+}
 
 /// Arms the downloaded update set for installation at next start-up (`/system-update`).
 pub fn arm_offline(
@@ -25,13 +37,29 @@ pub fn arm_offline(
     then: ArmedAction,
     at: u64,
 ) -> Result<UpdateState> {
+    arm_offline_with_options(sys, then, at, false)
+}
+
+/// Arms the downloaded update set with optional immediate reboot (`--now`).
+///
+/// Mirrors legacy `raye-update arm --then restart|shutdown [--at TIME] [--now]`:
+/// - Returns `UpdateError::Validation` (exit `2`) when `--at` and `--now` are combined or out of range.
+/// - Returns `UpdateError::NothingToArm` (exit `3`) when no updates are downloaded (`readyId` empty).
+/// - Returns `UpdateError::AnotherToolArmed` (exit `4`) when another tool owns `/system-update`.
+/// - When `right_now` is set, triggers `systemctl --no-block reboot` unless a live install is in progress
+///   (in which case `armed.afterInstall = true` defers the reboot until the live install completes).
+pub fn arm_offline_with_options(
+    sys: &dyn SystemBoundary,
+    then: ArmedAction,
+    at: u64,
+    right_now: bool,
+) -> Result<UpdateState> {
     require_root_or_elevation(sys, "arm")?;
-    let mut state = load_state(sys);
-    if state.ready_id.is_empty() {
-        return Err(UpdateError::Operation {
-            code: ErrorCode::Validation,
-            detail: "no updates are downloaded/ready to arm".to_owned(),
-        });
+    if at > 0 && right_now {
+        return Err(UpdateError::validation(
+            "now",
+            "--now cannot be combined with --at",
+        ));
     }
     let now = sys.now_unix();
     if at > 0 && (at <= now || at.saturating_sub(now) > MAX_SCHEDULE_SECS) {
@@ -40,23 +68,89 @@ pub fn arm_offline(
             "scheduled restart time must be in the future and within 7 days",
         ));
     }
+    let mut state = load_state(sys);
+    if state.ready_id.is_empty() {
+        return Err(UpdateError::NothingToArm);
+    }
     if let Some(existing) = sys.read_symlink(OFFLINE_LINK_PATH) {
         if existing != OFFLINE_TARGET_PATH {
-            return Err(UpdateError::Operation {
-                code: ErrorCode::Busy,
-                detail: format!("another tool already owns {OFFLINE_LINK_PATH} ({existing})"),
-            });
+            return Err(UpdateError::AnotherToolArmed { existing });
         }
     }
+    let was_in_use = state.phase == Phase::Installing && state.armed.is_none();
+    let after_install = right_now && was_in_use;
+
     sys.create_symlink(OFFLINE_TARGET_PATH, OFFLINE_LINK_PATH)?;
     state.armed = Some(ArmedPlan {
         then,
         at,
-        after_install: false,
+        after_install,
     });
     state.phase = Phase::Armed;
     save_state(sys, &mut state)?;
+
+    if right_now && !after_install {
+        // Offline install runs at start-up; reboot enters system-update.target,
+        // and then the offline unit applies `then` (restart or shutdown).
+        let _ = sys.run_command_status(&CommandSpec::new(
+            "systemctl",
+            vec!["--no-block".to_owned(), "reboot".to_owned()],
+        ))?;
+    }
+
     Ok(state)
+}
+
+/// Triggers a non-blocking update check via `raye-update.service` and stamps
+/// `/run/raye-update/check-asked` so the run is treated as user-requested.
+pub fn trigger_check_now(sys: &dyn SystemBoundary) -> Result<ServiceTriggerResult> {
+    require_root_or_elevation(sys, "check-now")?;
+    let stamp = format!("{}\n", sys.now_unix());
+    let _ = sys.write_file_atomic(CHECK_ASKED_PATH, stamp.as_bytes(), 0o644);
+
+    let out = sys.run_command_status(&CommandSpec::new(
+        "systemctl",
+        vec![
+            "start".to_owned(),
+            "--no-block".to_owned(),
+            CHECK_SERVICE_UNIT.to_owned(),
+        ],
+    ))?;
+    if !out.success() {
+        return Err(UpdateError::CommandFailed {
+            program: "systemctl".to_owned(),
+            exit_code: out.exit_code,
+            stderr: out.stderr,
+        });
+    }
+    Ok(ServiceTriggerResult {
+        unit: CHECK_SERVICE_UNIT.to_owned(),
+        triggered: true,
+    })
+}
+
+/// Triggers a non-blocking live install via `raye-update-live@now.service`.
+pub fn trigger_install_now(sys: &dyn SystemBoundary) -> Result<ServiceTriggerResult> {
+    require_root_or_elevation(sys, "install-now")?;
+    let out = sys.run_command_status(&CommandSpec::new(
+        "systemctl",
+        vec![
+            "start".to_owned(),
+            "--no-block".to_owned(),
+            LIVE_INSTALL_NOW_UNIT.to_owned(),
+        ],
+    ))?;
+    if !out.success() {
+        return Err(UpdateError::CommandFailed {
+            program: "systemctl".to_owned(),
+            exit_code: out.exit_code,
+            stderr: out.stderr,
+        });
+    }
+    Ok(ServiceTriggerResult {
+        unit: LIVE_INSTALL_NOW_UNIT.to_owned(),
+        triggered: true,
+    })
 }
 
 /// Disarms a pending offline start-up update.

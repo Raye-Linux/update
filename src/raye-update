@@ -31,7 +31,7 @@ if [ "$use_rust" = "1" ] && [ -x "$rust_bin" ]; then
     done
     case "${first_cmd:-status}" in
         status|paused|archive-check|diagnostic|serve|-h|--help) exec "$rust_bin" "$@" ;;
-        check|apply|upgrade|repair|rollback|arm|disarm|pause|resume|active-hours|auto-restart|channel)
+        check|check-now|install-now|apply|upgrade|repair|rollback|arm|disarm|pause|resume|active-hours|auto-restart|channel)
             if [ "$is_dry_run" -eq 1 ]; then
                 exec "$rust_bin" "$@"
             fi

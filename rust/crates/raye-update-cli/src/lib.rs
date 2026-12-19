@@ -13,8 +13,9 @@ use raye_update_engine::events::EngineEvent;
 use raye_update_engine::repair::{run_repair, RepairReport};
 use raye_update_engine::rollback::{run_rollback, RollbackOptions, RollbackResult};
 use raye_update_engine::schedule::{
-    arm_offline, current_channel, disarm_offline, generate_diagnostic, pause_updates,
+    arm_offline_with_options, current_channel, disarm_offline, generate_diagnostic, pause_updates,
     resume_updates, run_archive_check, set_active_hours, set_auto_restart, set_channel,
+    trigger_check_now, trigger_install_now, ServiceTriggerResult,
 };
 use raye_update_engine::store::load_state;
 use raye_update_sys::traits::SystemBoundary;
@@ -68,8 +69,12 @@ pub enum RpcRequest {
         then: ArmedAction,
         #[serde(default)]
         at: u64,
+        #[serde(default)]
+        now: bool,
     },
     Disarm,
+    CheckNow,
+    InstallNow,
     Pause {
         weeks: u64,
     },
@@ -298,10 +303,16 @@ impl<'a> DaemonSession<'a> {
                 });
                 to_rpc_response::<RollbackResult>(res)
             }
-            RpcRequest::Arm { then, at } => {
-                to_rpc_response::<UpdateState>(arm_offline(self.sys, then, at))
+            RpcRequest::Arm { then, at, now } => {
+                to_rpc_response::<UpdateState>(arm_offline_with_options(self.sys, then, at, now))
             }
             RpcRequest::Disarm => to_rpc_response::<UpdateState>(disarm_offline(self.sys)),
+            RpcRequest::CheckNow => {
+                to_rpc_response::<ServiceTriggerResult>(trigger_check_now(self.sys))
+            }
+            RpcRequest::InstallNow => {
+                to_rpc_response::<ServiceTriggerResult>(trigger_install_now(self.sys))
+            }
             RpcRequest::Pause { weeks } => {
                 to_rpc_response::<UpdateState>(pause_updates(self.sys, weeks))
             }
