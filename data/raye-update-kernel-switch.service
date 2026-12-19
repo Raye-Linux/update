@@ -1,5 +1,5 @@
 [Unit]
-Description=Switch to the Raye kernel (Raye Linux 1.0)
+Description=Switch to the Raye kernel
 Documentation=https://github.com/Raye-Linux/update
 # after the step of an earlier start (key turned down, trial boot kept),
 # and before anyone signs in: the console shows the code for the blue

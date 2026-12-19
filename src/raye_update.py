@@ -1586,7 +1586,7 @@ class OfflineScreen:
             pass                    # never in the way of the install
 
 
-# --- the switch to the Raye kernel (Raye Linux 1.0) ---------------------------
+# --- the switch to the Raye kernel ---------------------------
 
 KERNEL_SETUP = "/usr/libexec/raye-kernel-setup"
 # starts that tried the switch: three, then it is left to Settings
@@ -1596,7 +1596,7 @@ MAX_KERNEL_SWITCH_TRIES = 3
 KERNEL_KEY_WAIT = 120
 KERNEL_WORDS = {
     "en": {
-        "code": "\n\n    Raye Linux 1.0: one last step, the Raye kernel\n\n"
+        "code": "\n\n    Raye Linux: one last step, the Raye kernel\n\n"
                 "    Your code:   {code}\n\n"
                 "    After the restart, a blue screen shows for 10 seconds:\n"
                 "      1. Press any key.\n"
@@ -1606,10 +1606,10 @@ KERNEL_WORDS = {
                 "    If you miss it, nothing breaks: Raye starts as usual.\n\n"
                 "    Press any key to restart now.\n"
                 "    Without a key, Raye goes on in {minutes} minutes and asks again at the next start.\n",
-        "installed": "\n\n    Raye Linux 1.0: switching to the Raye kernel.\n\n    Restarting...\n",
+        "installed": "\n\n    Raye Linux: switching to the Raye kernel.\n\n    Restarting...\n",
     },
     "fr": {
-        "code": "\n\n    Raye Linux 1.0 : une dernière étape, le noyau Raye\n\n"
+        "code": "\n\n    Raye Linux : une dernière étape, le noyau Raye\n\n"
                 "    Votre code :   {code}\n\n"
                 "    Après le redémarrage, un écran bleu s'affiche 10 secondes :\n"
                 "      1. Appuyez sur une touche.\n"
@@ -1619,10 +1619,10 @@ KERNEL_WORDS = {
                 "    Si vous le manquez, rien ne casse : Raye démarre normalement.\n\n"
                 "    Appuyez sur une touche pour redémarrer maintenant.\n"
                 "    Sans touche, Raye continue dans {minutes} minutes et vous le redemandera au prochain démarrage.\n",
-        "installed": "\n\n    Raye Linux 1.0 : passage au noyau Raye.\n\n    Redémarrage...\n",
+        "installed": "\n\n    Raye Linux : passage au noyau Raye.\n\n    Redémarrage...\n",
     },
     "es": {
-        "code": "\n\n    Raye Linux 1.0: un último paso, el kernel de Raye\n\n"
+        "code": "\n\n    Raye Linux: un último paso, el kernel de Raye\n\n"
                 "    Tu código:   {code}\n\n"
                 "    Después del reinicio, se muestra una pantalla azul durante 10 segundos:\n"
                 "      1. Presiona cualquier tecla.\n"
@@ -1632,10 +1632,10 @@ KERNEL_WORDS = {
                 "    Si te lo pierdes, no se rompe nada: Raye se inicia como siempre.\n\n"
                 "    Presiona cualquier tecla para reiniciar ahora.\n"
                 "    Sin tecla, Raye continúa en {minutes} minutos y te lo vuelve a pedir en el próximo inicio.\n",
-        "installed": "\n\n    Raye Linux 1.0: cambiando al kernel de Raye.\n\n    Reiniciando...\n",
+        "installed": "\n\n    Raye Linux: cambiando al kernel de Raye.\n\n    Reiniciando...\n",
     },
     "de": {
-        "code": "\n\n    Raye Linux 1.0: ein letzter Schritt, der Raye-Kernel\n\n"
+        "code": "\n\n    Raye Linux: ein letzter Schritt, der Raye-Kernel\n\n"
                 "    Ihr Code:   {code}\n\n"
                 "    Nach dem Neustart wird 10 Sekunden lang ein blauer Bildschirm angezeigt:\n"
                 "      1. Drücken Sie eine beliebige Taste.\n"
@@ -1645,10 +1645,10 @@ KERNEL_WORDS = {
                 "    Wenn Sie ihn verpassen, geht nichts kaputt: Raye startet wie gewohnt.\n\n"
                 "    Drücken Sie eine beliebige Taste, um jetzt neu zu starten.\n"
                 "    Ohne Taste fährt Raye in {minutes} Minuten fort und fragt beim nächsten Start erneut.\n",
-        "installed": "\n\n    Raye Linux 1.0: Wechsel zum Raye-Kernel.\n\n    Neustart...\n",
+        "installed": "\n\n    Raye Linux: Wechsel zum Raye-Kernel.\n\n    Neustart...\n",
     },
     "pt": {
-        "code": "\n\n    Raye Linux 1.0: uma última etapa, o kernel do Raye\n\n"
+        "code": "\n\n    Raye Linux: uma última etapa, o kernel do Raye\n\n"
                 "    Seu código:   {code}\n\n"
                 "    Depois da reinicialização, uma tela azul aparece por 10 segundos:\n"
                 "      1. Pressione qualquer tecla.\n"
@@ -1658,10 +1658,10 @@ KERNEL_WORDS = {
                 "    Se você perder, nada quebra: o Raye inicia como de costume.\n\n"
                 "    Pressione qualquer tecla para reiniciar agora.\n"
                 "    Sem tecla, o Raye continua em {minutes} minutos e pergunta de novo na próxima inicialização.\n",
-        "installed": "\n\n    Raye Linux 1.0: mudando para o kernel do Raye.\n\n    Reiniciando...\n",
+        "installed": "\n\n    Raye Linux: mudando para o kernel do Raye.\n\n    Reiniciando...\n",
     },
     "it": {
-        "code": "\n\n    Raye Linux 1.0: un ultimo passaggio, il kernel di Raye\n\n"
+        "code": "\n\n    Raye Linux: un ultimo passaggio, il kernel di Raye\n\n"
                 "    Il tuo codice:   {code}\n\n"
                 "    Dopo il riavvio, viene mostrata una schermata blu per 10 secondi:\n"
                 "      1. Premi un tasto qualsiasi.\n"
@@ -1671,7 +1671,7 @@ KERNEL_WORDS = {
                 "    Se lo perdi, non si rompe nulla: Raye si avvia come al solito.\n\n"
                 "    Premi un tasto qualsiasi per riavviare ora.\n"
                 "    Senza tasto, Raye prosegue tra {minutes} minuti e lo chiede di nuovo al prossimo avvio.\n",
-        "installed": "\n\n    Raye Linux 1.0: passaggio al kernel di Raye.\n\n    Riavvio in corso...\n",
+        "installed": "\n\n    Raye Linux: passaggio al kernel di Raye.\n\n    Riavvio in corso...\n",
     },
 }
 

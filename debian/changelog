@@ -1,3 +1,10 @@
+raye-update (3.0.0~alpha2) resolute; urgency=medium
+
+  * Raye 3.0: the console texts of the switch to the Raye kernel no longer
+    name the old Raye Linux 1.0 release.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Sat, 19 Dec 2026 07:38:30 +0000
+
 raye-update (3.0.0~alpha1) resolute; urgency=medium
 
   * Raye 3.0: build and ship the standalone Rust updater binary
