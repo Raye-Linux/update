@@ -6,8 +6,24 @@
   <action id="org.raye.update.rs">
     <description>Run Raye Linux Rust updater (apply, repair, rollback, schedule)</description>
     <description xml:lang="fr">Exécuter le gestionnaire de mises à jour Raye Rust (appliquer, réparer, restaurer, planifier)</description>
+    <!-- Machine translation (2026-12), please review. -->
+    <description xml:lang="de">Rust-Updater von Raye Linux ausführen (anwenden, reparieren, zurücksetzen, planen)</description>
+    <description xml:lang="es">Ejecutar el actualizador Rust de Raye Linux (aplicar, reparar, revertir, programar)</description>
+    <description xml:lang="hu">A Raye Linux Rust frissítőjének futtatása (alkalmazás, javítás, visszaállítás, ütemezés)</description>
+    <description xml:lang="it">Esegui l'aggiornatore Rust di Raye Linux (applica, ripara, ripristina, pianifica)</description>
+    <description xml:lang="pt_BR">Executar o atualizador Rust do Raye Linux (aplicar, reparar, reverter, agendar)</description>
+    <description xml:lang="ru">Запустить средство обновления Raye Linux на Rust (установка, восстановление, откат, расписание)</description>
+    <description xml:lang="uk">Запустити засіб оновлення Raye Linux на Rust (встановлення, відновлення, відкат, розклад)</description>
     <message>Updating or repairing this PC needs your permission</message>
     <message xml:lang="fr">Mettre à jour ou réparer ce PC demande votre autorisation</message>
+    <!-- Machine translation (2026-12), please review. -->
+    <message xml:lang="de">Zum Aktualisieren oder Reparieren dieses PCs ist Ihre Berechtigung erforderlich</message>
+    <message xml:lang="es">Actualizar o reparar este PC requiere tu permiso</message>
+    <message xml:lang="hu">A PC frissítéséhez vagy javításához az Ön engedélye szükséges</message>
+    <message xml:lang="it">Per aggiornare o riparare questo PC serve la tua autorizzazione</message>
+    <message xml:lang="pt_BR">Atualizar ou reparar este PC precisa da sua permissão</message>
+    <message xml:lang="ru">Для обновления или восстановления этого ПК требуется ваше разрешение</message>
+    <message xml:lang="uk">Для оновлення або відновлення цього ПК потрібен ваш дозвіл</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

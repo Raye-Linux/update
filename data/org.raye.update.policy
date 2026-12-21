@@ -12,6 +12,8 @@
     <description xml:lang="it">Installa o pianifica gli aggiornamenti</description>
     <description xml:lang="ru">Установить или запланировать обновления</description>
     <description xml:lang="uk">Установити або запланувати оновлення</description>
+    <!-- Machine translation (2026-12), please review. -->
+    <description xml:lang="hu">Frissítések telepítése vagy ütemezése</description>
     <message>Updating this PC needs your permission</message>
     <message xml:lang="fr">La mise à jour de ce PC demande votre autorisation</message>
     <message xml:lang="es">Para actualizar este PC se necesita tu permiso</message>
@@ -20,6 +22,8 @@
     <message xml:lang="it">Per aggiornare questo PC serve la tua autorizzazione</message>
     <message xml:lang="ru">Для обновления этого ПК требуется ваше разрешение</message>
     <message xml:lang="uk">Для оновлення цього ПК потрібен ваш дозвіл</message>
+    <!-- Machine translation (2026-12), please review. -->
+    <message xml:lang="hu">A PC frissítéséhez az Ön engedélye szükséges</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

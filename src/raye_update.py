@@ -1530,6 +1530,22 @@ TEXT_WORDS = {
            "slow": "Preparando a nova versão do sistema. Isso pode levar alguns minutos."},
     "it": {"updates": "Aggiornamenti in corso  {n}%", "note": "Non spegnere il PC",
            "slow": "Preparazione della nuova versione del sistema. Può richiedere qualche minuto."},
+    # Machine translation (2026-12), please review.
+    "hu": {
+        "updates": "Frissítések telepítése  {n}%",
+        "note": "Ne kapcsolja ki a PC-t",
+        "slow": "A rendszer új verziójának előkészítése. Ez eltarthat néhány percig.",
+    },
+    "ru": {
+        "updates": "Выполняется обновление  {n}%",
+        "note": "Не выключайте ПК",
+        "slow": "Подготовка новой версии системы. Это может занять несколько минут.",
+    },
+    "uk": {
+        "updates": "Триває оновлення  {n}%",
+        "note": "Не вимикайте ПК",
+        "slow": "Підготовка нової версії системи. Це може зайняти кілька хвилин.",
+    },
 }
 
 
@@ -1672,6 +1688,19 @@ KERNEL_WORDS = {
                 "    Premi un tasto qualsiasi per riavviare ora.\n"
                 "    Senza tasto, Raye prosegue tra {minutes} minuti e lo chiede di nuovo al prossimo avvio.\n",
         "installed": "\n\n    Raye Linux: passaggio al kernel di Raye.\n\n    Riavvio in corso...\n",
+    },
+    # Machine translation (2026-12), please review.
+    "hu": {
+        "code": "\n\n    Raye Linux: egy utolsó lépés, a Raye kernel\n\n    Az Ön kódja:   {code}\n\n    Az újraindítás után 10 másodpercre megjelenik egy kék képernyő:\n      1. Nyomjon meg egy tetszőleges billentyűt.\n      2. Válassza az \"Enroll MOK\", majd a \"Continue\", majd a \"Yes\" lehetőséget.\n      3. Írja be a fenti kódot, és nyomja meg az Entert.\n      4. Válassza a \"Reboot\" lehetőséget.\n\n    Ha lemarad róla, semmi sem romlik el: a Raye a szokásos módon indul.\n\n    Az azonnali újraindításhoz nyomjon meg egy billentyűt.\n    Billentyű nélkül a Raye {minutes} perc múlva folytatja, és a következő indításkor újra megkérdezi.\n",
+        "installed": "\n\n    Raye Linux: átváltás a Raye kernelre.\n\n    Újraindítás...\n",
+    },
+    "ru": {
+        "code": "\n\n    Raye Linux: последний шаг, ядро Raye\n\n    Ваш код:   {code}\n\n    После перезагрузки на 10 секунд появится синий экран:\n      1. Нажмите любую клавишу.\n      2. Выберите \"Enroll MOK\", затем \"Continue\", затем \"Yes\".\n      3. Введите код, указанный выше, и нажмите Enter.\n      4. Выберите \"Reboot\".\n\n    Если вы пропустите экран, ничего не сломается: Raye запустится как обычно.\n\n    Нажмите любую клавишу, чтобы перезагрузить сейчас.\n    Без нажатия Raye продолжит через {minutes} мин. и спросит снова при следующем запуске.\n",
+        "installed": "\n\n    Raye Linux: переход на ядро Raye.\n\n    Перезагрузка...\n",
+    },
+    "uk": {
+        "code": "\n\n    Raye Linux: останній крок, ядро Raye\n\n    Ваш код:   {code}\n\n    Після перезавантаження на 10 секунд з’явиться синій екран:\n      1. Натисніть будь-яку клавішу.\n      2. Виберіть \"Enroll MOK\", потім \"Continue\", потім \"Yes\".\n      3. Введіть код, указаний вище, і натисніть Enter.\n      4. Виберіть \"Reboot\".\n\n    Якщо ви пропустите екран, нічого не зламається: Raye запуститься як зазвичай.\n\n    Натисніть будь-яку клавішу, щоб перезавантажити зараз.\n    Без натискання Raye продовжить за {minutes} хв і запитає знову під час наступного запуску.\n",
+        "installed": "\n\n    Raye Linux: перехід на ядро Raye.\n\n    Перезавантаження...\n",
     },
 }
 

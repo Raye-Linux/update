@@ -12,6 +12,12 @@ flag=${RAYE_REBOOT_REQUIRED:-/run/reboot-required}
 boot_id=${RAYE_BOOT_ID:-/proc/sys/kernel/random/boot_id}
 [ -r "$state" ] || exit 0
 
+# Russian and Ukrainian: which of their three forms $count takes
+plural_form() {
+    case $((count % 100)) in 11|12|13|14) echo many; return ;; esac
+    case $((count % 10)) in 1) echo one ;; 2|3|4) echo few ;; *) echo many ;; esac
+}
+
 # one line each: mode ("ready"|"reboot"|"waiting"|"installed"|""), key of the set,
 # how many updates, their names, and waitReason.
 info=$(python3 - "$state" "$flag" "$boot_id" <<'PY' 2>/dev/null
@@ -120,6 +126,22 @@ Reinicialização necessária: $names"
              [ -n "$names" ] && body="$body
 Riavvio necessario: $names"
              now="Riavvia ora"; later="Più tardi" ;;
+        # Machine translation (2026-12), please review.
+        hu*) title="Indítsa újra a frissítés befejezéséhez"
+             body="Frissítések települtek. Újraindításkor lépnek életbe."
+             [ -n "$names" ] && body="$body
+Újraindítás szükséges: $names"
+             now="Újraindítás most"; later="Később" ;;
+        ru*) title="Перезагрузите, чтобы завершить обновление"
+             body="Обновления установлены. Они вступят в силу после перезагрузки."
+             [ -n "$names" ] && body="$body
+Требуется перезагрузка: $names"
+             now="Перезагрузить сейчас"; later="Позже" ;;
+        uk*) title="Перезавантажте, щоб завершити оновлення"
+             body="Оновлення встановлено. Вони набудуть чинності після перезавантаження."
+             [ -n "$names" ] && body="$body
+Потрібне перезавантаження: $names"
+             now="Перезавантажити зараз"; later="Пізніше" ;;
         *)   title="Restart to finish updating"
              body="Updates were installed. They take effect when the PC restarts."
              [ -n "$names" ] && body="$body
@@ -184,6 +206,31 @@ Instalado: $names" ;;
              fi
              [ -n "$names" ] && body="$body
 Installato: $names" ;;
+        # Machine translation (2026-12), please review.
+        hu*) title="A rendszer frissült"
+             if [ "$count" = 1 ]; then
+                 body="1 frissítés települt."
+             else
+                 body="$count frissítés települt."
+             fi
+             [ -n "$names" ] && body="$body
+Telepítve: $names" ;;
+        ru*) title="Система обновлена"
+             case $(plural_form) in
+                 one) body="Установлено $count обновление." ;;
+                 few) body="Установлено $count обновления." ;;
+                 *) body="Установлено $count обновлений." ;;
+             esac
+             [ -n "$names" ] && body="$body
+Установлено: $names" ;;
+        uk*) title="Систему оновлено"
+             case $(plural_form) in
+                 one) body="Встановлено $count оновлення." ;;
+                 few) body="Встановлено $count оновлення." ;;
+                 *) body="Встановлено $count оновлень." ;;
+             esac
+             [ -n "$names" ] && body="$body
+Встановлено: $names" ;;
         *)   title="System updated"
              if [ "$count" = 1 ]; then
                  body="1 update was installed."
@@ -249,6 +296,34 @@ Pacotes: $names"
              [ -n "$names" ] && body="$body
 Pacchetti: $names"
              open_lbl="Apri impostazioni" ;;
+        # Machine translation (2026-12), please review.
+        hu*) title="Frissítések érhetők el"
+             if [ "$count" = 1 ]; then
+                 body="1 frissítés elérhető, letöltésre vár."
+             else
+                 body="$count frissítés elérhető, letöltésre vár."
+             fi
+             [ -n "$names" ] && body="$body
+Csomagok: $names"
+             open_lbl="Beállítások megnyitása" ;;
+        ru*) title="Доступны обновления"
+             case $(plural_form) in
+                 one) body="Доступно $count обновление, ожидающее загрузки." ;;
+                 few) body="Доступно $count обновления, ожидающих загрузки." ;;
+                 *) body="Доступно $count обновлений, ожидающих загрузки." ;;
+             esac
+             [ -n "$names" ] && body="$body
+Пакеты: $names"
+             open_lbl="Открыть «Параметры»" ;;
+        uk*) title="Доступні оновлення"
+             case $(plural_form) in
+                 one) body="Доступно $count оновлення, що очікує завантаження." ;;
+                 few) body="Доступно $count оновлення, що очікують завантаження." ;;
+                 *) body="Доступно $count оновлень, що очікують завантаження." ;;
+             esac
+             [ -n "$names" ] && body="$body
+Пакунки: $names"
+             open_lbl="Відкрити «Параметри»" ;;
         *)   title="Updates available"
              if [ "$count" = 1 ]; then
                  body="1 update is available and waiting to download."
@@ -320,6 +395,34 @@ Riavvio necessario: $names"
          [ -n "$names" ] && body="$body
 Redémarrage requis : $names"
          now="Redémarrer maintenant"; later="Plus tard" ;;
+    # Machine translation (2026-12), please review.
+    hu*) title="A frissítések készen állnak"
+         if [ "$count" = 1 ]; then
+             body="1 frissítés letöltve. A telepítéshez indítsa újra most."
+         else
+             body="$count frissítés letöltve. A telepítéshez indítsa újra most."
+         fi
+         [ -n "$names" ] && body="$body
+Újraindítás szükséges: $names"
+         now="Újraindítás most"; later="Később" ;;
+    ru*) title="Обновления готовы"
+         case $(plural_form) in
+             one) body="Загружено $count обновление. Перезагрузите сейчас, чтобы установить его." ;;
+             few) body="Загружено $count обновления. Перезагрузите сейчас, чтобы установить их." ;;
+             *) body="Загружено $count обновлений. Перезагрузите сейчас, чтобы установить их." ;;
+         esac
+         [ -n "$names" ] && body="$body
+Требуется перезагрузка: $names"
+         now="Перезагрузить сейчас"; later="Позже" ;;
+    uk*) title="Оновлення готові"
+         case $(plural_form) in
+             one) body="Завантажено $count оновлення. Перезавантажте зараз, щоб установити його." ;;
+             few) body="Завантажено $count оновлення. Перезавантажте зараз, щоб установити їх." ;;
+             *) body="Завантажено $count оновлень. Перезавантажте зараз, щоб установити їх." ;;
+         esac
+         [ -n "$names" ] && body="$body
+Потрібне перезавантаження: $names"
+         now="Перезавантажити зараз"; later="Пізніше" ;;
     *)   title="Updates are ready"
          if [ "$count" = 1 ]; then
              body="1 update downloaded. Restart now to install it."

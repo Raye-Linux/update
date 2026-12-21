@@ -4,13 +4,14 @@ too: the console words of the install at start-up, the Raye kernel
 step, and the notification that updates are ready."""
 import re
 import string
+from xml.etree import ElementTree
 
 import pytest
 
 from conftest import ru
-from test_notify import run_notify
+from test_notify import SCRIPT, run_notify
 
-LANGUAGES = ["fr", "es", "de", "pt", "it"]
+LANGUAGES = ["fr", "es", "de", "pt", "it", "hu", "ru", "uk"]
 
 
 def fields(text):
@@ -31,7 +32,8 @@ def test_every_message_in_every_language(table, lang):
 
 @pytest.mark.parametrize("line, lang", [('LANG="es_ES.UTF-8"', "es"), ("LANG=de_DE.UTF-8", "de"),
                                         ('LANG="pt_BR.UTF-8"', "pt"), ("LANG=it_IT.UTF-8", "it"),
-                                        ("LANG=ja_JP.UTF-8", "en")])
+                                        ("LANG=hu_HU.UTF-8", "hu"), ("LANG=ru_RU.UTF-8", "ru"),
+                                        ("LANG=uk_UA.UTF-8", "uk"), ("LANG=ja_JP.UTF-8", "en")])
 def test_the_console_follows_the_system_language(tmp_path, line, lang):
     f = tmp_path / "locale"
     f.write_text(line + "\n")
@@ -45,6 +47,9 @@ EXPECTED = {
     "de_DE.UTF-8": ("1 Update heruntergeladen", "3 Updates heruntergeladen", "Jetzt neu starten"),
     "pt_BR.UTF-8": ("1 atualização baixada", "3 atualizações baixadas", "Reiniciar agora"),
     "it_IT.UTF-8": ("1 aggiornamento scaricato", "3 aggiornamenti scaricati", "Riavvia ora"),
+    "hu_HU.UTF-8": ("1 frissítés letöltve", "3 frissítés letöltve", "Újraindítás most"),
+    "ru_RU.UTF-8": ("Загружено 1 обновление", "Загружено 3 обновления", "Перезагрузить сейчас"),
+    "uk_UA.UTF-8": ("Завантажено 1 оновлення", "Завантажено 3 оновлення", "Перезавантажити зараз"),
 }
 
 
@@ -65,3 +70,34 @@ def test_the_session_language_wins_over_the_formats(tmp_path):
     # is the formats, which can be another country's
     out = run_notify(tmp_path, READY_1, lang="fr_FR.UTF-8", language="de:en_US")
     assert "1 Update heruntergeladen" in out
+
+
+def test_every_notice_has_every_language():
+    script = SCRIPT.read_text(encoding="utf-8")
+    blocks = re.findall(r'^( *)case "\$lang" in\n(.*?)^\1esac$', script, re.M | re.S)
+    assert len(blocks) == 4
+    for indent, block in blocks:
+        parts = re.split(r"^%s    (\w\w|)\*\)" % indent, block, flags=re.M)
+        arms = dict(zip(parts[1::2], parts[2::2]))
+        assert set(arms) >= set(LANGUAGES) | {""}
+        english = set(re.findall(r"\b(\w+)=", arms[""]))
+        for lang in LANGUAGES:
+            assert set(re.findall(r"\b(\w+)=", arms[lang])) >= english, lang
+
+
+@pytest.mark.parametrize("lang, count, words", [
+    ("ru_RU.UTF-8", 21, "Загружено 21 обновление"), ("ru_RU.UTF-8", 22, "Загружено 22 обновления"),
+    ("ru_RU.UTF-8", 11, "Загружено 11 обновлений"), ("ru_RU.UTF-8", 5, "Загружено 5 обновлений"),
+    ("uk_UA.UTF-8", 31, "Завантажено 31 оновлення"), ("uk_UA.UTF-8", 14, "Завантажено 14 оновлень")])
+def test_russian_and_ukrainian_plurals(tmp_path, lang, count, words):
+    out = run_notify(tmp_path, {"state": "ready", "ready_id": "p", "updates": count}, lang=lang)
+    assert words in out
+
+
+@pytest.mark.parametrize("path", sorted((SCRIPT.parent.parent / "data").glob("*.policy")), ids=lambda p: p.name)
+def test_admin_prompts(path):
+    for action in ElementTree.parse(path).getroot().iter("action"):
+        for tag in ("description", "message"):
+            have = {e.get("{http://www.w3.org/XML/1998/namespace}lang") for e in action.findall(tag)}
+            missing = {None, "de", "es", "fr", "hu", "it", "pt_BR", "ru", "uk"} - have
+            assert not missing, f"{action.get('id')} {tag}: {missing}"
