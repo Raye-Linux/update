@@ -1,3 +1,15 @@
+raye-update (3.0.0~alpha5) resolute; urgency=medium
+
+  * The PC no longer waits in front of the sign-in screen while the Raye
+    kernel is installed, and no longer restarts by itself for it. It goes in
+    behind the sign-in screen and runs from the next restart.
+  * That install holds shutdown and sleep, waits for other installs, and is
+    finished at the next start when the power went.
+  * Old kernels make room in /boot before a new one goes in. A kernel that
+    does not fit is said, not only logged.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Tue, 22 Dec 2026 19:45:00 +0000
+
 raye-update (3.0.0~alpha4) resolute; urgency=high
 
   * Raye 3.0.1: the upgrade stops the old helper a Raye Settings window
