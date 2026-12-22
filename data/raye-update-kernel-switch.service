@@ -11,6 +11,9 @@ ConditionKernelCommandLine=!boot=casper
 
 [Service]
 Type=oneshot
+# nearly every start has nothing to switch: ask the small check first, and
+# start Raye Update for any answer but its "no" (1)
+ExecCondition=/bin/sh -c '/usr/libexec/raye-kernel-setup switch-due >/dev/null; [ $$? -ne 1 ]'
 ExecStart=/usr/libexec/raye-update kernel-switch
 # the code waits two minutes for a key; packages never go in here
 TimeoutStartSec=5min
