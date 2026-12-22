@@ -4,4 +4,7 @@ Documentation=https://github.com/Raye-Linux/update
 
 [Service]
 Type=oneshot
+# asked every five minutes, and nearly always there is nothing to restart
+# for: no time was picked and the automatic restart is off (its default)
+ExecCondition=/usr/bin/grep -qsE '"armed": *\{|"autoRestart": *true' /var/lib/raye-update/state.json
 ExecStart=/usr/libexec/raye-update restart-due

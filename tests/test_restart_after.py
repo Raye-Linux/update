@@ -5,6 +5,7 @@ says "Restart to finish updating" until it restarts, never "You're up to
 date" (2026-12-16: theme 1.0.18 was installed and nobody was told)."""
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -160,6 +161,38 @@ def test_every_dpkg_run_asks_the_question():
     assert "|| true" in conf               # never fails an install
     install = (TOP / "debian/install").read_text()
     assert "data/80raye-update-restart etc/apt/apt.conf.d" in install
+
+
+def test_the_five_minute_look_starts_only_when_a_restart_can_be_due(tmp_path):
+    unit = (TOP / "data/raye-update-restart.service").read_text()
+    line = next(l for l in unit.splitlines() if l.startswith("ExecCondition="))
+    file = tmp_path / "state.json"
+    argv = [str(file) if a == ru.STATE else a for a in shlex.split(line.partition("=")[2])]
+    assert str(file) in argv
+
+    def starts():
+        done = subprocess.run(argv, capture_output=True, text=True)
+        assert done.stdout + done.stderr == ""
+        assert done.returncode < 255        # systemd: 1 to 254 skips the unit
+        return done.returncode == 0
+
+    def write(**values):
+        state = ru.State()
+        for name, value in values.items():
+            setattr(state, name, value)
+        ru.save(state, str(file))
+
+    assert not starts()                     # no file yet
+    file.write_text("{not json")
+    assert not starts()
+    write()
+    assert not starts()
+    write(phase="ready", readyId="x", pending=[{"name": "armed"}, {"name": "autoRestart"}])
+    assert not starts()
+    write(phase="armed", readyId="x", armed={"at": 5, "mode": "restart"})
+    assert starts()
+    write(phase="ready", readyId="x", autoRestart=True)
+    assert starts()
 
 
 def test_each_run_asks_too(paths, monkeypatch):
