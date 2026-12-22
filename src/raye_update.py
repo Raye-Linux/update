@@ -1607,6 +1607,9 @@ class OfflineScreen:
 KERNEL_SETUP = "/usr/libexec/raye-kernel-setup"
 # starts that tried the switch: three, then it is left to Settings
 KERNEL_SWITCH_TRIES = "/var/lib/raye-update/kernel-switch-tries"
+# seconds the kernel install waits for another one, and between two looks
+KERNEL_BUSY_WAIT = 3600
+KERNEL_BUSY_LOOK = 10
 MAX_KERNEL_SWITCH_TRIES = 3
 # how long the code stays up for a key before the start goes on
 KERNEL_KEY_WAIT = 120
@@ -1758,12 +1761,42 @@ def _kernel_needs_no_code():
 
 def _kernel_in_background():
     """The kernel goes in while the person signs in and works: packages and
-    a start-up image take minutes on a slow disk. The network first, it may
-    have to be downloaded; without it the copy on the disk goes in."""
+    a start-up image take minutes on a slow disk."""
     run(["systemd-run", "--no-block", "--collect", "--unit=raye-kernel-switch-install",
          "--property=IOSchedulingClass=idle", "--property=Nice=19",
-         "--property=ExecStartPre=-/usr/bin/nm-online -q -t 60",
-         KERNEL_SETUP, "enroll"], timeout=30)
+         "/usr/libexec/raye-update", "kernel-switch-install"], timeout=30)
+
+
+def kernel_switch_install():
+    """Behind the sign-in screen: put the Raye kernel in and make the next
+    restart its trial boot. The PC cannot be turned off or sleep while the
+    packages go in; cut off anyway, it starts on Ubuntu's kernel and the
+    next start goes on from there. Another install is waited for, holding
+    nothing. Only a real failure is one of the tries. Returns installed,
+    busy, offline or failed."""
+    for _ in range(KERNEL_BUSY_WAIT // KERNEL_BUSY_LOOK):
+        if not dpkg_busy():
+            break
+        time.sleep(KERNEL_BUSY_LOOK)
+    else:
+        log("raye-update: another install never ended, the Raye kernel waits for the next start")
+        return "busy"
+    online = run(["nm-online", "-q", "-t", "60"], timeout=90)[0] == 0
+    hold = ["systemd-inhibit", "--what=shutdown:sleep", "--mode=block", "--who=Raye Update",
+            "--why=Installing the Raye kernel", KERNEL_SETUP]
+    # preinstall says no on a PC that already has a Raye kernel: enroll does it
+    run([*hold, "preinstall"], timeout=3600)
+    rc, out, err = run([*hold, "enroll"], timeout=3600)
+    if rc == 0:
+        return "installed"
+    if dpkg_busy():
+        return "busy"
+    if not online:
+        log("raye-update: no network for the Raye kernel, next start")
+        return "offline"
+    _count_kernel_switch_try(_kernel_switch_tries() + 1)
+    log(f"raye-update: the Raye kernel did not go in: {(out + err)[-300:]}")
+    return "failed"
 
 
 def kernel_switch():
@@ -1786,10 +1819,10 @@ def kernel_switch():
     tries = _kernel_switch_tries()
     if tries >= MAX_KERNEL_SWITCH_TRIES:
         return "given-up"
-    _count_kernel_switch_try(tries + 1)
     if _kernel_needs_no_code():
         _kernel_in_background()
         return "background"
+    _count_kernel_switch_try(tries + 1)
     rc, out, err = run([KERNEL_SETUP, "enroll"], timeout=1800)
     if rc != 0:
         log(f"raye-update: the switch to the Raye kernel did not start: {(out + err)[-300:]}")
@@ -4306,6 +4339,9 @@ def main(argv):
         return 0
     if command == "kernel-switch":
         kernel_switch()
+        return 0
+    if command == "kernel-switch-install":
+        kernel_switch_install()
         return 0
     if command == "install-now":
         # the Install button: the install runs in its own unit, not under pkexec

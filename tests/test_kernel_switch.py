@@ -165,12 +165,83 @@ def test_with_no_code_to_show_the_kernel_goes_in_behind_the_sign_in(world, monke
     monkeypatch.setattr(ru, "run", s.run)
     assert ru.kernel_switch() == "background"
     [cmd] = in_background(s)
-    assert "--no-block" in cmd and cmd[-2:] == [ru.KERNEL_SETUP, "enroll"]
+    assert "--no-block" in cmd and cmd[-1] == "kernel-switch-install"
     assert "--property=IOSchedulingClass=idle" in cmd
-    # and it waits for the network there, not here
     assert not any(c[0] == "nm-online" for c in s.calls)
-    assert any("nm-online" in part for part in cmd)
-    assert world["shown"] == [] and world["tools"]["power"] == [] and tries(world) == 1
+    assert world["shown"] == [] and world["tools"]["power"] == []
+    # started is not failed: a PC turned off now has used none of its tries
+    assert tries(world) == 0
+
+
+class Install(Setup):
+    """The background install: raye-kernel-setup under systemd-inhibit."""
+
+    def __init__(self, preinstall_rc=0, enroll_rc=0, online=True):
+        super().__init__(enroll_rc=enroll_rc)
+        self.preinstall_rc, self.online = preinstall_rc, online
+
+    def run(self, cmd, timeout=0):
+        self.calls.append(cmd)
+        if cmd[0] == "systemd-inhibit":
+            return (self.preinstall_rc if cmd[-1] == "preinstall" else self.enroll_rc), "", ""
+        if cmd[0] == "nm-online":
+            return (0 if self.online else 1), "", ""
+        return 0, "", ""
+
+    def steps(self):
+        return [c[-1] for c in self.calls if c[0] == "systemd-inhibit"]
+
+
+@pytest.fixture
+def free_dpkg(monkeypatch):
+    busy = []
+    slept = []
+    monkeypatch.setattr(ru, "dpkg_busy", lambda: busy.pop(0) if busy else False)
+    monkeypatch.setattr(ru.time, "sleep", slept.append)
+    return {"busy": busy, "slept": slept}
+
+
+@pytest.mark.parametrize("preinstall_rc", [0, 1])
+def test_the_install_holds_shutdown_and_sleep(world, monkeypatch, free_dpkg, preinstall_rc):
+    # preinstall refuses on a PC with an older Raye kernel: enroll does it all
+    s = Install(preinstall_rc=preinstall_rc)
+    monkeypatch.setattr(ru, "run", s.run)
+    assert ru.kernel_switch_install() == "installed"
+    assert s.steps() == ["preinstall", "enroll"]
+    for cmd in s.calls:
+        if cmd[0] == "systemd-inhibit":
+            assert "--what=shutdown:sleep" in cmd and "--mode=block" in cmd
+            assert cmd[-2] == ru.KERNEL_SETUP
+    assert tries(world) == 0 and world["tools"]["power"] == []
+
+
+def test_it_waits_for_another_install_without_holding_the_pc(world, monkeypatch, free_dpkg):
+    free_dpkg["busy"] += [True, True, True]
+    s = Install()
+    monkeypatch.setattr(ru, "run", s.run)
+    assert ru.kernel_switch_install() == "installed"
+    assert len(free_dpkg["slept"]) == 3 and s.steps() == ["preinstall", "enroll"]
+
+
+def test_an_install_that_never_ends_is_not_a_try(world, monkeypatch, free_dpkg):
+    monkeypatch.setattr(ru, "dpkg_busy", lambda: True)
+    s = Install()
+    monkeypatch.setattr(ru, "run", s.run)
+    assert ru.kernel_switch_install() == "busy"
+    assert s.steps() == [] and tries(world) == 0
+
+
+@pytest.mark.parametrize("online, busy_after, result, counted", [
+    (True, False, "failed", 1),
+    (False, False, "offline", 0),
+    (True, True, "busy", 0),
+])
+def test_only_a_real_failure_is_a_try(world, monkeypatch, free_dpkg, online, busy_after, result, counted):
+    s = Install(preinstall_rc=1, enroll_rc=1, online=online)
+    monkeypatch.setattr(ru, "run", s.run)
+    monkeypatch.setattr(ru, "dpkg_busy", lambda: busy_after and "enroll" in s.steps())
+    assert ru.kernel_switch_install() == result
+    assert tries(world) == counted
 
 
 def test_the_key_already_in_needs_no_code(world, monkeypatch):
@@ -192,6 +263,13 @@ def test_main_runs_it_as_root_only(monkeypatch):
     monkeypatch.setattr(ru, "kernel_switch", lambda: seen.append(1) or "not-due")
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     assert ru.main(["raye-update", "kernel-switch"]) == 0 and seen == [1]
+
+
+def test_main_runs_the_install(monkeypatch):
+    seen = []
+    monkeypatch.setattr(ru, "kernel_switch_install", lambda: seen.append(1) or "installed")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    assert ru.main(["raye-update", "kernel-switch-install"]) == 0 and seen == [1]
 
 
 def test_the_boot_unit_comes_before_the_sign_in_screen():
