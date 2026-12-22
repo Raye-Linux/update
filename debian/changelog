@@ -1,3 +1,10 @@
+raye-update (3.1.0~dev3) resolute; urgency=medium
+
+  * "Restart now" installs the downloaded updates also when a check runs in
+    the background at that moment. The PC restarted without installing them.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Wed, 23 Dec 2026 00:05:00 +0000
+
 raye-update (3.1.0~dev2) resolute; urgency=medium
 
   * Old kernels make room before a new one is installed; one that does not fit
