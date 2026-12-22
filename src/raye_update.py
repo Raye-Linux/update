@@ -3385,7 +3385,9 @@ def arm(state, then, at=0, now=None, link=None, target=None):
     # an install in use may be running: what it does not get to, the
     # start-up installs, so "Restart now" during it is fine
     in_use = state.phase == "installing" and not state.armed
-    if not state.readyId or not (state.phase in ("ready", "armed", "paused") or in_use):
+    # a check in the background (or one that waits for apt) leaves the set on
+    # the disk: refused here, the PC restarted without installing it
+    if not state.readyId or not (state.phase in ("ready", "armed", "paused", "checking", "waiting") or in_use):
         return 3
     if offline_owner(link, target) == "other":
         return 4

@@ -54,6 +54,27 @@ def test_arm_while_updates_install_in_use(paths):
     assert st.phase == "armed" and st.armed == {"then": "restart", "at": 0}
 
 
+@pytest.mark.parametrize("phase, why", [("checking", ""), ("waiting", "busy")])
+def test_arm_during_a_background_check_takes_the_downloaded_set(paths, phase, why):
+    # "Restart now" pressed just after the timer's check began: the set is
+    # still on the disk, and the PC restarted without installing it
+    st = ready_state(phase=phase, waitReason=why)
+    assert ru.arm(st, "restart") == 0
+    assert st.phase == "armed" and st.armed == {"then": "restart", "at": 0}
+    assert os.readlink(paths["link"]) == paths["target"]
+
+
+def test_a_check_that_goes_on_keeps_the_install_armed(paths):
+    ru.save(ready_state(phase="checking"))
+    running = ru.load()
+    chosen = ru.load()
+    assert ru.arm(chosen, "restart") == 0
+    ru.save(chosen)
+    running.checkPercent = 40
+    ru.save_run(running)
+    assert ru.load().phase == "armed" and ru.load().armed["then"] == "restart"
+
+
 def test_arm_refused_while_the_start_up_install_runs(paths):
     st = ready_state(phase="installing", armed={"then": "restart", "at": 0})
     assert ru.arm(st, "shutdown") == 3
