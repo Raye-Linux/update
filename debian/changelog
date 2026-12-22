@@ -1,3 +1,10 @@
+raye-update (3.0.0~alpha6) resolute; urgency=medium
+
+  * "Restart now" installs the downloaded updates also when a check runs in
+    the background at that moment. The PC restarted without installing them.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Tue, 22 Dec 2026 23:42:00 +0000
+
 raye-update (3.0.0~alpha5) resolute; urgency=medium
 
   * The PC no longer waits in front of the sign-in screen while the Raye
