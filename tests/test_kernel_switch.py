@@ -3,7 +3,7 @@
 (or any start until it is done) switches: with Secure Boot on, the Raye key
 is queued for the firmware and the console shows the six-digit code and the
 steps of the blue screen BEFORE the restart; without Secure Boot the kernel
-goes in at once and the PC restarts into its trial boot. A person away from
+goes in behind the sign-in screen and the next restart is its trial boot. A person away from
 the PC is never caught in a loop of restarts: no key within the wait, the
 request is withdrawn and the start goes on to the sign-in screen; three
 tries at most, then the switch is left to Settings."""
@@ -19,8 +19,8 @@ from conftest import ru
 class Setup:
     """raye-kernel-setup, mokutil, nm-online and plymouth as one fake run()."""
 
-    def __init__(self, due="yes", status="not-enrolled", code="042137", enroll_rc=0, online=True):
-        self.due, self.status, self.code, self.enroll_rc, self.online = due, status, code, enroll_rc, online
+    def __init__(self, due="yes", status="not-enrolled", code="042137", enroll_rc=0, key="not-enrolled"):
+        self.due, self.status, self.code, self.enroll_rc, self.key = due, status, code, enroll_rc, key
         self.calls = []
 
     def run(self, cmd, timeout=0):
@@ -29,11 +29,9 @@ class Setup:
             if cmd[1] == "switch-due":
                 return {"yes": 0, "restart": 2}.get(self.due, 1), self.due + "\n", ""
             if cmd[1] == "status":
-                return 0, self.status + "\n", ""
+                return 0, (self.key if cmd[2:] == ["key"] else self.status) + "\n", ""
             if cmd[1] == "enroll":
                 return self.enroll_rc, (self.code + "\n" if self.code else ""), ""
-        if cmd[0] == "nm-online":
-            return (0 if self.online else 1), "", ""
         return 0, "", ""
 
     def names(self):
@@ -107,22 +105,6 @@ def test_plymouth_shows_the_code_and_watches_for_a_key(world, monkeypatch, press
     assert world["keys"]["waited"] == []
 
 
-@pytest.mark.parametrize(("due", "result"), [("yes", "installed"), ("restart", "trial")])
-def test_plymouth_shows_installed_before_restart(world, monkeypatch, due, result):
-    monkeypatch.setattr(ru, "plymouth_running", lambda: True)
-    monkeypatch.setattr(ru, "run", Setup(due=due, code="").run)
-
-    def restart(action):
-        assert action == "restart"
-        assert world["tools"]["plymouth"] == [
-            ("display-message", "--text=raye:kernel-installed"),
-        ]
-
-    monkeypatch.setattr(ru, "power", restart)
-    assert ru.kernel_switch() == result
-    assert world["shown"] == []
-
-
 def test_french(world, monkeypatch):
     monkeypatch.setattr(ru, "system_language", lambda files=None: "fr")
     monkeypatch.setattr(ru, "run", Setup().run)
@@ -171,24 +153,31 @@ def test_no_kernel_setup_nothing_happens(world, monkeypatch):
     assert s.calls == []
 
 
-def test_without_secure_boot_the_kernel_goes_in_and_the_pc_restarts(world, monkeypatch):
-    s = Setup(status="no-secure-boot", code="")
-    monkeypatch.setattr(ru, "run", s.run)
-    assert ru.kernel_switch() == "installed"
-    # the kernel may have to be downloaded: the network first
-    assert s.names().index("nm-online -q") < s.names().index(f"{ru.KERNEL_SETUP} enroll")
-    [text] = world["shown"]
-    assert "Raye kernel" in text and "code" not in text.lower()
-    assert world["keys"]["waited"] == []
-    assert world["tools"]["power"] == ["restart"]
+def in_background(s):
+    return [c for c in s.calls if c[0] == "systemd-run"]
 
 
-def test_without_secure_boot_and_offline_next_start(world, monkeypatch):
-    s = Setup(status="no-secure-boot", code="", online=False)
+@pytest.mark.parametrize("status", ["no-secure-boot", "enrolled"])
+def test_with_no_code_to_show_the_kernel_goes_in_behind_the_sign_in(world, monkeypatch, status):
+    # minutes on a slow disk: the start goes on, and the next restart the
+    # person makes tries the new kernel
+    s = Setup(status=status, code="")
     monkeypatch.setattr(ru, "run", s.run)
-    assert ru.kernel_switch() == "offline"
-    assert not any(c[:2] == [ru.KERNEL_SETUP, "enroll"] for c in s.calls)
-    assert tries(world) == 0 and world["tools"]["power"] == []
+    assert ru.kernel_switch() == "background"
+    [cmd] = in_background(s)
+    assert "--no-block" in cmd and cmd[-2:] == [ru.KERNEL_SETUP, "enroll"]
+    assert "--property=IOSchedulingClass=idle" in cmd
+    # and it waits for the network there, not here
+    assert not any(c[0] == "nm-online" for c in s.calls)
+    assert any("nm-online" in part for part in cmd)
+    assert world["shown"] == [] and world["tools"]["power"] == [] and tries(world) == 1
+
+
+def test_the_key_already_in_needs_no_code(world, monkeypatch):
+    s = Setup(status="not-enrolled", code="", key="enrolled")
+    monkeypatch.setattr(ru, "run", s.run)
+    assert ru.kernel_switch() == "background"
+    assert len(in_background(s)) == 1
 
 
 def test_a_failed_enroll_never_stops_the_start(world, monkeypatch):
@@ -210,7 +199,9 @@ def test_the_boot_unit_comes_before_the_sign_in_screen():
                              "raye-update-kernel-switch.service")).read()
     assert "ExecStart=/usr/libexec/raye-update kernel-switch" in unit
     assert "Before=display-manager.service" in unit
-    assert "After=raye-kernel-finish.service" in unit
+    # but not behind raye-kernel-finish, which may install packages
+    after = [x for x in unit.splitlines() if x.startswith("After=")]
+    assert after and not any("raye-kernel-finish" in x for x in after)
     # never in the live session, never in the start-up that installs updates
     assert "ConditionKernelCommandLine=!boot=casper" in unit
     assert "WantedBy=multi-user.target" in unit
@@ -241,16 +232,13 @@ def test_kernel_updates_come_with_linux_raye_once_it_is_published(monkeypatch):
     assert ru.raye_kernel_followups() == []
 
 
-def test_the_kernel_went_in_on_this_start_restart_into_it(world, monkeypatch):
-    # after the blue screen, the kernel goes in at this start: one restart
-    # more and the PC runs it, without anyone having to think of it
+def test_the_kernel_went_in_on_this_start_the_next_restart_tries_it(world, monkeypatch):
+    # never a restart in front of the sign-in screen: the person's own next one
     s = Setup(due="restart")
     monkeypatch.setattr(ru, "run", s.run)
     assert ru.kernel_switch() == "trial"
-    assert not any(c[:2] == [ru.KERNEL_SETUP, "enroll"] for c in s.calls)
-    [text] = world["shown"]
-    assert "Raye kernel" in text
-    assert world["tools"]["power"] == ["restart"] and tries(world) == 0
+    assert s.names() == [f"{ru.KERNEL_SETUP} switch-due"]
+    assert world["shown"] == [] and world["tools"]["power"] == [] and tries(world) == 0
 
 
 @pytest.mark.parametrize("code, starts", [
