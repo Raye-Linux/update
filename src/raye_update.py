@@ -122,6 +122,10 @@ ASKED_LOCK_WAIT = 600
 ASKED_LOCK_NAP = 10
 LIVE_LOCK = "/run/raye-update/live.lock"
 BOOT_DIR = "/boot"
+KERNEL_CLEAN = "/usr/libexec/raye-kernel-clean"     # raye-base's
+BOOT_SPARE = 20 << 20
+_NEW_KERNEL = re.compile(r"linux-image-\d")
+_KERNEL_PACKAGE = re.compile(r"linux-(image|headers|modules|raye\b)|raye-kernel-v3")
 MAX_FIRMWARE_BYTES = 256 << 20
 SETTINGS_APP = "application://org.raye.settings.desktop"
 
@@ -653,15 +657,11 @@ def upgrade_verb():
 
 
 def settle_raye_kernels(followups):
-    """A kernel named on the command line is marked as asked for, and would
-    never be removed. Marked automatic, the Raye kernels follow apt's kernel
-    rule (the one in use and the newest two stay) and unattended-upgrades
-    takes the older ones away."""
-    if not followups:
-        return
-    mine = _installed("linux-image-*-raye") + _installed("linux-headers-*-raye")
-    if mine:
-        run(["apt-mark", "auto", *mine])
+    """A kernel named on the command line is marked as asked for, and
+    `apt autoremove` would never take it. Only those named here: an older
+    one a person installed stays theirs."""
+    if followups:
+        run(["apt-mark", "auto", *followups])
 
 
 def parse_simulation(output):
@@ -2376,6 +2376,10 @@ def download(state, gaming=None, asked=False, timeout=None):
     if free is not None and total and free < total + SPARE_BYTES:
         set_error(state, "no-space", f"{total} bytes needed, {free} free")
         return state
+    full = kernels_without_room(state.pending)
+    if full and not state.firmware and all(p["name"] in full for p in state.pending):
+        set_error(state, "no-space", "/boot has no room for the new kernel")
+        return state
     state.totalBytes, state.downloadedBytes = total, 0
     if total:
         rc, out = _fetch(state, total, timeout)
@@ -3464,6 +3468,7 @@ def install_packages(on_percent, followups=None, on_item=None):
     # never installed in place of a newer one it could not download.
     followups = raye_kernel_followups() if followups is None else followups
     plan, held = start_up_holds(followups)
+    followups = [f for f in followups if f not in held]
     with contextlib.ExitStack() as stack:
         pins = stack.enter_context(pins_file(plan, held)) if held else []
         cmd = ["apt-get", *apt_opts(), *pins, "-y", *FROM_CACHE, *upgrade_args(followups)]
@@ -3482,6 +3487,29 @@ def install_packages(on_percent, followups=None, on_item=None):
     return rc == 0, out
 
 
+def kernels_without_room(plan):
+    """The kernel packages of the plan when /boot has no room for them, old
+    kernels gone first; the rest of the updates goes in without them."""
+    new = [p for p in plan if not p["from"] and _NEW_KERNEL.match(p["name"])]
+    if not new:
+        return set()
+    run([KERNEL_CLEAN, "--before-install"])
+    sizes = {"vmlinuz": 0, "initrd.img": 0}
+    for path, (size, _mtime) in boot_files().items():
+        kind = os.path.basename(path).split("-", 1)[0]
+        if kind in sizes:
+            sizes[kind] = max(sizes[kind], size)
+    # an initramfs is written beside the one it replaces
+    need = len(new) * (sizes["vmlinuz"] + 2 * sizes["initrd.img"]) + BOOT_SPARE
+    free = free_bytes(BOOT_DIR)
+    if free is None or free >= need:
+        return set()
+    log(f"raye-update: /boot has {free >> 20} MB free and a new kernel needs {need >> 20} MB, it waits")
+    # what an installed kernel gets (its rebuilt NVIDIA modules) still goes in
+    return {p["name"] for p in plan if _KERNEL_PACKAGE.match(p["name"])
+            and not (p["from"] and re.search(r"-\d+\.\d+", p["name"]))}
+
+
 def start_up_holds(followups=()):
     """(plan, names held) for the install at start-up. The lists may be
     newer than the download (read again, then the PC stopped before the
@@ -3490,11 +3518,12 @@ def start_up_holds(followups=()):
     whole_raye_sources, at start-up too). Nothing held when nothing needs it."""
     rc, out, _ = run(["apt-get", "-s", *apt_opts(), *upgrade_args(followups)])
     plan = parse_simulation(out) if rc == 0 else []
+    full = kernels_without_room(plan)
     if not any(is_raye(p) for p in plan):
-        return plan, set()
-    held = whole_raye_sources(plan, set(), cached=True, extra=followups)
-    if held:
-        log("raye-update: waits until all of it is downloaded: " + ", ".join(sorted(held)))
+        return plan, full
+    held = whole_raye_sources(plan, full, cached=True, extra=[f for f in followups if f not in full])
+    if held - full:
+        log("raye-update: waits until all of it is downloaded: " + ", ".join(sorted(held - full)))
     return plan, held
 
 

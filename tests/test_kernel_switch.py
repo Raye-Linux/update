@@ -8,6 +8,8 @@ the PC is never caught in a loop of restarts: no key within the wait, the
 request is withdrawn and the start goes on to the sign-in screen; three
 tries at most, then the switch is left to Settings."""
 import os
+import shlex
+import subprocess
 
 import pytest
 

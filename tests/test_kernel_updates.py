@@ -2,6 +2,8 @@
 """Kernel security updates go in with the rest: Ubuntu's through its meta
 package, the Raye kernel by name (each of its versions is a new package),
 and the old ones left to apt's own rule, which keeps the newest two."""
+import pytest
+
 from conftest import ru
 
 
@@ -65,18 +67,97 @@ def test_reads_the_system(monkeypatch):
     assert ru.raye_kernel_followups() == []
 
 
-def test_old_raye_kernels_left_to_apt(monkeypatch):
-    # named on the command line they would stay "manual" forever; marked
-    # automatic, apt's kernel rule keeps the running one and the newest two
+def test_only_the_kernel_it_named_is_marked_automatic(monkeypatch):
+    # named on the command line it would stay "manual" forever; an older one
+    # a person installed keeps their mark
     apt = Apt(["linux-image-7.0.14-raye", "linux-image-7.0.16-raye", "linux-headers-7.0.16-raye"], [])
     monkeypatch.setattr(ru, "run", apt.run)
-    ru.settle_raye_kernels(["linux-image-7.0.16-raye"])
+    ru.settle_raye_kernels(["linux-image-7.0.16-raye", "linux-headers-7.0.16-raye"])
     marks = [c for c in apt.calls if c[:2] == ["apt-mark", "auto"]]
-    assert marks == [["apt-mark", "auto", "linux-image-7.0.14-raye", "linux-image-7.0.16-raye",
-                      "linux-headers-7.0.16-raye"]]
+    assert marks == [["apt-mark", "auto", "linux-image-7.0.16-raye", "linux-headers-7.0.16-raye"]]
     apt.calls.clear()
     ru.settle_raye_kernels([])
     assert apt.calls == []
+
+
+MB = 1 << 20
+
+
+class Boot:
+    """/boot with one kernel of 100 MB, and an upgrade that brings the next."""
+
+    def __init__(self, monkeypatch, tmp_path, free, freed=0, new="linux-image-7.3.10-r1-raye"):
+        self.free, self.freed, self.cmds = free, freed, []
+        for name, size in (("vmlinuz", 20), ("initrd.img", 80)):
+            with open(tmp_path / (name + "-7.3.8-r1-raye"), "wb") as f:
+                f.truncate(size * MB)
+        plan = "".join(f"Inst {n} {o}(2 Raye:4.0/resolute [amd64])\n" for n, o in
+                       ((new, ""), ("linux-raye", "[1] "),
+                        ("linux-modules-nvidia-595-open-7.3.8-r1-raye", "[1] "), ("raye-base", "[1] ")))
+        monkeypatch.setattr(ru, "BOOT_DIR", str(tmp_path))
+        monkeypatch.setattr(ru, "free_bytes", lambda path: self.free)
+        monkeypatch.setattr(ru, "whole_raye_sources", lambda plan, offline, **k: offline)
+        monkeypatch.setattr(ru, "upgrade_verb", lambda: ["upgrade"])
+
+        def run(cmd, timeout=0):
+            self.cmds.append(cmd)
+            if cmd[0] == ru.KERNEL_CLEAN:
+                self.free = self.free and self.free + self.freed
+                return 0, "", ""
+            return 0, plan if cmd[0] == "apt-get" else "", ""
+        monkeypatch.setattr(ru, "run", run)
+
+    def cleaned(self):
+        return [ru.KERNEL_CLEAN, "--before-install"] in self.cmds
+
+
+def test_old_kernels_go_before_a_new_one_comes_in(monkeypatch, tmp_path):
+    boot = Boot(monkeypatch, tmp_path, free=150 * MB, freed=300 * MB)
+    _plan, held = ru.start_up_holds([])
+    assert boot.cleaned()
+    assert held == set()
+
+
+def test_a_kernel_that_does_not_fit_waits_and_the_rest_goes_in(monkeypatch, tmp_path):
+    boot = Boot(monkeypatch, tmp_path, free=150 * MB)
+    _plan, held = ru.start_up_holds([])
+    assert boot.cleaned()
+    assert held == {"linux-image-7.3.10-r1-raye", "linux-raye"}
+
+
+def pending(*names):
+    return [{"name": n, "from": o, "to": "2", "origin": "Raye", "kind": "kernel"} for n, o in names]
+
+
+@pytest.mark.parametrize("others, phase", [((), "error"), ((("raye-base", "1"),), "ready")])
+def test_a_person_is_told_when_only_the_kernel_is_left_and_does_not_fit(
+        paths, monkeypatch, tmp_path, others, phase):
+    # never a restart for an update that cannot go in, again and again
+    boot = Boot(monkeypatch, tmp_path, free=2048 * MB)
+    monkeypatch.setattr(ru, "why_wait", lambda *a: "")
+    monkeypatch.setattr(ru, "free_bytes", lambda path: 50 * MB if path == str(tmp_path) else 9000 * MB)
+    monkeypatch.setattr(ru, "bytes_to_download", lambda: 0)
+    monkeypatch.setattr(ru, "obsolete_plan", lambda names: [])
+    state = ru.State(pending=pending(("linux-image-7.3.10-r1-raye", ""), ("linux-raye", "1"), *others))
+    state = ru.download(state)
+    assert boot.cleaned()
+    assert state.phase == phase
+    if phase == "error":
+        assert state.error["code"] == "no-space" and state.error["detail"].startswith("/boot")
+        assert not state.needsRestart and state.readyId == ""
+
+
+def test_nothing_is_cleaned_when_no_kernel_comes(monkeypatch, tmp_path):
+    boot = Boot(monkeypatch, tmp_path, free=1 * MB, new="mesa-libgallium")
+    _plan, held = ru.start_up_holds([])
+    assert not boot.cleaned()
+    assert held == set()
+
+
+def test_a_computer_without_the_cleaner_installs_as_before(monkeypatch, tmp_path):
+    boot = Boot(monkeypatch, tmp_path, free=None)
+    _plan, held = ru.start_up_holds([])
+    assert held == set()
 
 
 def test_unattended_removes_old_kernels():
