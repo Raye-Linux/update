@@ -2,6 +2,8 @@
 """Kernel security updates go in with the rest: Ubuntu's through its meta
 package, the Raye kernel by name (each of its versions is a new package),
 and the old ones left to apt's own rule, which keeps the newest two."""
+import pytest
+
 from conftest import ru
 
 
@@ -121,6 +123,28 @@ def test_a_kernel_that_does_not_fit_waits_and_the_rest_goes_in(monkeypatch, tmp_
     _plan, held = ru.start_up_holds([])
     assert boot.cleaned()
     assert held == {"linux-image-7.3.10-r1-raye", "linux-raye"}
+
+
+def pending(*names):
+    return [{"name": n, "from": o, "to": "2", "origin": "Raye", "kind": "kernel"} for n, o in names]
+
+
+@pytest.mark.parametrize("others, phase", [((), "error"), ((("raye-base", "1"),), "ready")])
+def test_a_person_is_told_when_only_the_kernel_is_left_and_does_not_fit(
+        paths, monkeypatch, tmp_path, others, phase):
+    # never a restart for an update that cannot go in, again and again
+    boot = Boot(monkeypatch, tmp_path, free=2048 * MB)
+    monkeypatch.setattr(ru, "why_wait", lambda *a: "")
+    monkeypatch.setattr(ru, "free_bytes", lambda path: 50 * MB if path == str(tmp_path) else 9000 * MB)
+    monkeypatch.setattr(ru, "bytes_to_download", lambda: 0)
+    monkeypatch.setattr(ru, "obsolete_plan", lambda names: [])
+    state = ru.State(pending=pending(("linux-image-7.3.10-r1-raye", ""), ("linux-raye", "1"), *others))
+    state = ru.download(state)
+    assert boot.cleaned()
+    assert state.phase == phase
+    if phase == "error":
+        assert state.error["code"] == "no-space" and state.error["detail"].startswith("/boot")
+        assert not state.needsRestart and state.readyId == ""
 
 
 def test_nothing_is_cleaned_when_no_kernel_comes(monkeypatch, tmp_path):

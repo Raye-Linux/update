@@ -1,7 +1,7 @@
 raye-update (3.1.0~dev2) resolute; urgency=medium
 
   * Old kernels make room before a new one is installed; one that does not fit
-    waits and the other updates go in.
+    waits, the other updates go in, and Settings says that space is missing.
   * A kernel you installed yourself stays yours.
   * The sign-in screen no longer waits for the Raye kernel to be installed.
 

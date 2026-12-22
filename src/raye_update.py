@@ -2402,6 +2402,10 @@ def download(state, gaming=None, asked=False, timeout=None):
     if free is not None and total and free < total + SPARE_BYTES:
         set_error(state, "no-space", f"{total} bytes needed, {free} free")
         return state
+    full = kernels_without_room(state.pending)
+    if full and not state.firmware and all(p["name"] in full for p in state.pending):
+        set_error(state, "no-space", "/boot has no room for the new kernel")
+        return state
     state.totalBytes, state.downloadedBytes = total, 0
     if total:
         rc, out = _fetch(state, total, timeout)
