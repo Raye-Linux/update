@@ -1,10 +1,10 @@
 [Unit]
 Description=Switch to the Raye kernel
 Documentation=https://github.com/Raye-Linux/update
-# after the step of an earlier start (key turned down, trial boot kept),
-# and before anyone signs in: the console shows the code for the blue
-# screen of the restart
-After=raye-kernel-finish.service NetworkManager.service plymouth-start.service
+# before anyone signs in: the console shows the code for the blue screen of
+# the restart. Not after raye-kernel-finish.service: it may install packages,
+# and the sign-in screen would wait for them. While it works nothing is due.
+After=plymouth-start.service
 Before=display-manager.service systemd-user-sessions.service
 ConditionPathExists=/usr/libexec/raye-kernel-setup
 ConditionKernelCommandLine=!boot=casper
@@ -12,9 +12,8 @@ ConditionKernelCommandLine=!boot=casper
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/raye-update kernel-switch
-# the kernel may be installed here (no Secure Boot), and the code waits
-# two minutes for a key
-TimeoutStartSec=30min
+# the code waits two minutes for a key; packages never go in here
+TimeoutStartSec=5min
 
 [Install]
 WantedBy=multi-user.target

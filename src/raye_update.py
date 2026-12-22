@@ -1606,7 +1606,6 @@ KERNEL_WORDS = {
                 "    If you miss it, nothing breaks: Raye starts as usual.\n\n"
                 "    Press any key to restart now.\n"
                 "    Without a key, Raye goes on in {minutes} minutes and asks again at the next start.\n",
-        "installed": "\n\n    Raye Linux: switching to the Raye kernel.\n\n    Restarting...\n",
     },
     "fr": {
         "code": "\n\n    Raye Linux : une dernière étape, le noyau Raye\n\n"
@@ -1619,7 +1618,6 @@ KERNEL_WORDS = {
                 "    Si vous le manquez, rien ne casse : Raye démarre normalement.\n\n"
                 "    Appuyez sur une touche pour redémarrer maintenant.\n"
                 "    Sans touche, Raye continue dans {minutes} minutes et vous le redemandera au prochain démarrage.\n",
-        "installed": "\n\n    Raye Linux : passage au noyau Raye.\n\n    Redémarrage...\n",
     },
     "es": {
         "code": "\n\n    Raye Linux: un último paso, el kernel de Raye\n\n"
@@ -1632,7 +1630,6 @@ KERNEL_WORDS = {
                 "    Si te lo pierdes, no se rompe nada: Raye se inicia como siempre.\n\n"
                 "    Presiona cualquier tecla para reiniciar ahora.\n"
                 "    Sin tecla, Raye continúa en {minutes} minutos y te lo vuelve a pedir en el próximo inicio.\n",
-        "installed": "\n\n    Raye Linux: cambiando al kernel de Raye.\n\n    Reiniciando...\n",
     },
     "de": {
         "code": "\n\n    Raye Linux: ein letzter Schritt, der Raye-Kernel\n\n"
@@ -1645,7 +1642,6 @@ KERNEL_WORDS = {
                 "    Wenn Sie ihn verpassen, geht nichts kaputt: Raye startet wie gewohnt.\n\n"
                 "    Drücken Sie eine beliebige Taste, um jetzt neu zu starten.\n"
                 "    Ohne Taste fährt Raye in {minutes} Minuten fort und fragt beim nächsten Start erneut.\n",
-        "installed": "\n\n    Raye Linux: Wechsel zum Raye-Kernel.\n\n    Neustart...\n",
     },
     "pt": {
         "code": "\n\n    Raye Linux: uma última etapa, o kernel do Raye\n\n"
@@ -1658,7 +1654,6 @@ KERNEL_WORDS = {
                 "    Se você perder, nada quebra: o Raye inicia como de costume.\n\n"
                 "    Pressione qualquer tecla para reiniciar agora.\n"
                 "    Sem tecla, o Raye continua em {minutes} minutos e pergunta de novo na próxima inicialização.\n",
-        "installed": "\n\n    Raye Linux: mudando para o kernel do Raye.\n\n    Reiniciando...\n",
     },
     "it": {
         "code": "\n\n    Raye Linux: un ultimo passaggio, il kernel di Raye\n\n"
@@ -1671,7 +1666,6 @@ KERNEL_WORDS = {
                 "    Se lo perdi, non si rompe nulla: Raye si avvia come al solito.\n\n"
                 "    Premi un tasto qualsiasi per riavviare ora.\n"
                 "    Senza tasto, Raye prosegue tra {minutes} minuti e lo chiede di nuovo al prossimo avvio.\n",
-        "installed": "\n\n    Raye Linux: passaggio al kernel di Raye.\n\n    Riavvio in corso...\n",
     },
 }
 
@@ -1727,12 +1721,23 @@ def _count_kernel_switch_try(n):
         pass
 
 
-def show_kernel_installed():
-    if plymouth_running():
-        plymouth("display-message", "--text=raye:kernel-installed")
-    else:
-        plymouth("quit")
-        show_on_console(KERNEL_WORDS[system_language()]["installed"])
+def _kernel_needs_no_code():
+    """No Secure Boot, or the firmware already knows the Raye key."""
+    _, status, _ = run([KERNEL_SETUP, "status"], timeout=120)
+    if status.strip() in ("no-secure-boot", "enrolled"):
+        return True
+    _, key, _ = run([KERNEL_SETUP, "status", "key"], timeout=120)
+    return key.strip() == "enrolled"
+
+
+def _kernel_in_background():
+    """The kernel goes in while the person signs in and works: packages and
+    a start-up image take minutes on a slow disk. The network first, it may
+    have to be downloaded; without it the copy on the disk goes in."""
+    run(["systemd-run", "--no-block", "--collect", "--unit=raye-kernel-switch-install",
+         "--property=IOSchedulingClass=idle", "--property=Nice=19",
+         "--property=ExecStartPre=-/usr/bin/nm-online -q -t 60",
+         KERNEL_SETUP, "enroll"], timeout=30)
 
 
 def kernel_switch():
@@ -1740,30 +1745,25 @@ def kernel_switch():
     kernel when raye-kernel-setup says it is due. With Secure Boot on, the
     key is queued and the boot screen shows the code for the blue screen of the
     restart; a key restarts, no key withdraws the request and the start goes
-    on (never a loop of restarts nobody sees). Without Secure Boot the kernel
-    goes in at once and the PC restarts into its trial boot. Returns what
-    happened: not-due, trial, given-up, offline, failed, code, left,
-    installed."""
+    on (never a loop of restarts nobody sees). With no code to show the
+    kernel goes in behind the sign-in screen and the next restart is its
+    trial boot. Returns what happened: not-due, trial, given-up, background,
+    failed, code, left."""
     if not os.path.exists(KERNEL_SETUP):
         return "not-due"
     rc, out, _ = run([KERNEL_SETUP, "switch-due"], timeout=120)
     if rc == 2 and out.strip() == "restart":
-        # the kernel went in on this start (after the blue screen): its
-        # trial boot is the next one, restart into it now
-        show_kernel_installed()
-        power("restart")
+        # the kernel is in: the next restart the person makes tries it
         return "trial"
     if rc != 0 or out.strip() != "yes":
         return "not-due"
     tries = _kernel_switch_tries()
     if tries >= MAX_KERNEL_SWITCH_TRIES:
         return "given-up"
-    _, status, _ = run([KERNEL_SETUP, "status"], timeout=120)
-    if status.strip() == "no-secure-boot" and run(["nm-online", "-q", "-t", "60"], timeout=90)[0] != 0:
-        # the kernel may have to be downloaded: the next start, not a try
-        log("raye-update: no network for the Raye kernel, next start")
-        return "offline"
     _count_kernel_switch_try(tries + 1)
+    if _kernel_needs_no_code():
+        _kernel_in_background()
+        return "background"
     rc, out, err = run([KERNEL_SETUP, "enroll"], timeout=1800)
     if rc != 0:
         log(f"raye-update: the switch to the Raye kernel did not start: {(out + err)[-300:]}")
@@ -1791,9 +1791,7 @@ def kernel_switch():
             plymouth("display-message", "--text=raye:clear")
         log("raye-update: nobody pressed a key for the Raye key code, asked again next start")
         return "left"
-    show_kernel_installed()
-    power("restart")
-    return "installed"
+    return "background"
 
 
 def power(then):
