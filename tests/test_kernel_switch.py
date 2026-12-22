@@ -8,6 +8,8 @@ the PC is never caught in a loop of restarts: no key within the wait, the
 request is withdrawn and the start goes on to the sign-in screen; three
 tries at most, then the switch is left to Settings."""
 import os
+import shlex
+import subprocess
 
 import pytest
 
@@ -249,3 +251,21 @@ def test_the_kernel_went_in_on_this_start_restart_into_it(world, monkeypatch):
     [text] = world["shown"]
     assert "Raye kernel" in text
     assert world["tools"]["power"] == ["restart"] and tries(world) == 0
+
+
+@pytest.mark.parametrize("code, starts", [
+    (1, False),         # not due: Raye Update is not started at all
+    (0, True),
+    (2, True),          # the kernel went in on this start, its trial boot is due
+    (126, True),        # the check itself is broken: Raye Update decides
+])
+def test_the_boot_unit_starts_raye_update_only_when_a_switch_may_be_due(tmp_path, code, starts):
+    unit = open(os.path.join(os.path.dirname(__file__), "..", "data",
+                             "raye-update-kernel-switch.service")).read()
+    [line] = [x for x in unit.splitlines() if x.startswith("ExecCondition=")]
+    setup = tmp_path / "setup"
+    setup.write_text(f'#!/bin/sh\n[ "$1" = switch-due ] || exit 99\nexit {code}\n')
+    setup.chmod(0o755)
+    command = line.split("=", 1)[1].replace("$$", "$").replace(ru.KERNEL_SETUP, str(setup))
+    # systemd: 0 goes on, 1 to 254 skips the unit without a failure
+    assert (subprocess.run(shlex.split(command)).returncode == 0) is starts
