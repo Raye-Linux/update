@@ -1,3 +1,9 @@
+raye-update (3.1.0~dev5) resolute; urgency=medium
+
+  * Broken package sources are repaired before each look for updates.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Wed, 23 Dec 2026 08:50:09 +0000
+
 raye-update (3.1.0~dev4) resolute; urgency=medium
 
   * A trial start of the Raye kernel that was used to install updates is
