@@ -66,6 +66,7 @@ GAME_WAIT_MAX = 90 * 60
 ARCHIVES = "/var/cache/apt/archives"
 FIRMWARE_CACHE = "/var/cache/raye-update/firmware"
 RAYE_TPM = "/usr/libexec/raye-tpm"   # not in PATH
+UBUNTU_MIRRORS = "/usr/libexec/raye-ubuntu-mirrors"
 SNAPPER_CONFIG = "/etc/snapper/configs/root"
 # number of the "before" restore point of the install under way
 RESTORE_POINT = "/var/lib/raye-update/restore-point"
@@ -1877,6 +1878,9 @@ def power(then):
 def update_lists(on_percent=None, timeout=3600):
     """apt-get update: (returncode, stdout, stderr). With on_percent, the
     percentage apt reports goes to it as the lists come in."""
+    if os.path.exists(UBUNTU_MIRRORS):
+        # an impossible server address, Ubuntu's parts in Raye's own source
+        run([UBUNTU_MIRRORS, "--repair"], timeout=60)
     cmd = ["apt-get", "update", *apt_opts()]
     _VERB.clear()
     if on_percent is None:
