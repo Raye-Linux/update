@@ -1589,6 +1589,7 @@ class OfflineScreen:
 # --- the switch to the Raye kernel ---------------------------
 
 KERNEL_SETUP = "/usr/libexec/raye-kernel-setup"
+KERNEL_TRIAL = "/var/lib/raye-kernel/trial"
 # starts that tried the switch: three, then it is left to Settings
 KERNEL_SWITCH_TRIES = "/var/lib/raye-update/kernel-switch-tries"
 # seconds the kernel install waits for another one, and between two looks
@@ -3736,6 +3737,17 @@ def restore_point_after(number):
         pass
 
 
+def settle_kernel_trial():
+    """This start can be the Raye kernel's one trial, and raye-kernel-finish
+    does not run in system-update.target: without its answer the restart
+    after the updates goes back to Ubuntu's kernel for good."""
+    if not os.path.exists(KERNEL_TRIAL):
+        return
+    rc, out, err = run([KERNEL_SETUP, "finish"], timeout=600)
+    if rc != 0:
+        log(f"raye-update: the trial of the Raye kernel was not settled: {(out + err)[-300:]}")
+
+
 def install_offline(state, now=None, link=None, target=None):
     """What runs at start-up in system-update.target. Returns the power action:
     "continue" (go on to the desktop), "restart", "shutdown" or None (another
@@ -3743,6 +3755,7 @@ def install_offline(state, now=None, link=None, target=None):
     link, target = link or OFFLINE_LINK, target or OFFLINE_TARGET
     if offline_owner(link, target) != "raye":
         return None
+    settle_kernel_trial()   # first: the power can go while packages install
     then = (state.armed or {}).get("then", "restart")
     state.installAttempts += 1
     interrupted = state.installAttempts > 1 or state.phase == "installing"
