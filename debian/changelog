@@ -1,3 +1,9 @@
+raye-update (3.0.0~alpha9) resolute; urgency=medium
+
+  * Broken download sources are repaired before Raye looks for updates.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Wed, 23 Dec 2026 10:21:13 -0000
+
 raye-update (3.0.0~alpha8) resolute; urgency=medium
 
   * The Raye kernel stays when its first start is an update.
