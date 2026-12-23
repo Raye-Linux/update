@@ -147,6 +147,45 @@ def test_a_person_is_told_when_only_the_kernel_is_left_and_does_not_fit(
         assert not state.needsRestart and state.readyId == ""
 
 
+@pytest.mark.parametrize("without, phase", [("", "error"), ("Inst raye-base [1] (2 Raye:4.0/resolute [amd64])\n", "ready")])
+def test_what_only_comes_with_the_kernel_is_no_reason_to_restart(paths, monkeypatch, tmp_path, without, phase):
+    # linux-perf, bpftool and the like come in through Ubuntu's kernel only
+    Boot(monkeypatch, tmp_path, free=2048 * MB)
+    monkeypatch.setattr(ru, "PINS_DIR", str(tmp_path / "pins"))
+    monkeypatch.setattr(ru, "why_wait", lambda *a: "")
+    monkeypatch.setattr(ru, "free_bytes", lambda path: 50 * MB if path == str(tmp_path) else 9000 * MB)
+    monkeypatch.setattr(ru, "bytes_to_download", lambda: 0)
+    monkeypatch.setattr(ru, "obsolete_plan", lambda names: [])
+    whole, seen = ru.run, []
+
+    def run(cmd, timeout=0):
+        pins = [c.split("=", 1)[1] for c in cmd if c.startswith("Dir::Etc::Preferences=")]
+        if not pins:
+            return whole(cmd, timeout)
+        seen.append(open(pins[0]).read())
+        return 0, without, ""
+    monkeypatch.setattr(ru, "run", run)
+    state = ru.download(ru.State(pending=pending(
+        ("linux-image-7.0.0-56-generic", ""), ("linux-generic-hwe-26.04", "1"), ("linux-perf", ""),
+        ("libtraceevent1", ""), *((("raye-base", "1"),) if without else ()))))
+    assert state.phase == phase
+    assert "Package: linux-image-7.0.0-56-generic\nPin: version *\nPin-Priority: -1" in seen[0]
+    if phase == "error":
+        assert state.error["code"] == "no-space" and not state.needsRestart and state.readyId == ""
+
+
+def test_a_download_that_no_longer_fits_stops_being_ready(paths, monkeypatch):
+    # marked ready by an earlier version, or /boot filled up since
+    plan = pending(("linux-image-7.0.0-56-generic", ""), ("linux-perf", ""))
+    monkeypatch.setattr(ru, "list_updates", lambda *a, **k: (plan, [], ""))
+    monkeypatch.setattr(ru, "bytes_to_download", lambda: 0)
+    monkeypatch.setattr(ru, "nothing_without", lambda plan, held: True)
+    for room, key in ((set(), ru.ready_key(plan, [])), ({"linux-image-7.0.0-56-generic"}, "")):
+        monkeypatch.setattr(ru, "kernels_without_room", lambda plan: room)
+        state = ru.check(ru.State(pending=plan, readyId=ru.ready_key(plan, []), needsRestart=True), firmware=False)
+        assert state.readyId == key and state.needsRestart == bool(key)
+
+
 def test_nothing_is_cleaned_when_no_kernel_comes(monkeypatch, tmp_path):
     boot = Boot(monkeypatch, tmp_path, free=1 * MB, new="mesa-libgallium")
     _plan, held = ru.start_up_holds([])
