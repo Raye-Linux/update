@@ -1,3 +1,9 @@
+raye-update (3.0.0~alpha8) resolute; urgency=medium
+
+  * The Raye kernel stays when its first start is an update.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Wed, 23 Dec 2026 03:04:16 +0000
+
 raye-update (3.0.0~alpha7) resolute; urgency=medium
 
   * No restart is offered when a new kernel does not fit in /boot and the
