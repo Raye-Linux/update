@@ -2367,7 +2367,7 @@ def check(state, now=None, lists_timeout=3600, firmware=True, asked=False):
     key = settle(state, pending, firmware)
     if not key:
         state.totalBytes = state.downloadedBytes = 0
-    if key != state.readyId:
+    if key != state.readyId or only_kernels_without_room(pending, firmware):
         state.readyId, state.needsRestart = "", False
         state.downloadedBytes = 0
         # the size is known before anything downloads, so a set that waits
@@ -2402,8 +2402,7 @@ def download(state, gaming=None, asked=False, timeout=None):
     if free is not None and total and free < total + SPARE_BYTES:
         set_error(state, "no-space", f"{total} bytes needed, {free} free")
         return state
-    full = kernels_without_room(state.pending)
-    if full and not state.firmware and all(p["name"] in full for p in state.pending):
+    if only_kernels_without_room(state.pending, state.firmware):
         set_error(state, "no-space", "/boot has no room for the new kernel")
         return state
     state.totalBytes, state.downloadedBytes = total, 0
@@ -3536,6 +3535,27 @@ def kernels_without_room(plan):
     # what an installed kernel gets (its rebuilt NVIDIA modules) still goes in
     return {p["name"] for p in plan if _KERNEL_PACKAGE.match(p["name"])
             and not (p["from"] and re.search(r"-\d+\.\d+", p["name"]))}
+
+
+def only_kernels_without_room(plan, firmware):
+    """True when a restart would install nothing: /boot has no room for the
+    new kernels and the rest of the plan only comes with them."""
+    full = kernels_without_room(plan) if plan and not firmware else set()
+    return bool(full) and nothing_without(plan, full)
+
+
+def nothing_without(plan, held):
+    """True when apt installs nothing at all while these wait: the rest of
+    the plan only comes with them."""
+    if all(p["name"] in held for p in plan):
+        return True
+    followups = [f for f in raye_kernel_followups() if f not in held]
+    try:
+        with pins_file(plan, held) as pins:
+            rc, out, _ = run(["apt-get", "-s", *apt_opts(), *pins, *upgrade_args(followups)])
+    except OSError:
+        return False
+    return rc == 0 and not parse_simulation(out)
 
 
 def start_up_holds(followups=()):
