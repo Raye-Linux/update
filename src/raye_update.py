@@ -1757,7 +1757,10 @@ def _kernel_needs_no_code():
     if status.strip() in ("no-secure-boot", "enrolled"):
         return True
     _, key, _ = run([KERNEL_SETUP, "status", "key"], timeout=120)
-    return key.strip() == "enrolled"
+    if key.strip() == "enrolled":
+        return True
+    # "failed" hides whether Secure Boot is on
+    return status.strip() == "failed" and "SecureBoot enabled" not in run(["mokutil", "--sb-state"], timeout=60)[1]
 
 
 def _kernel_in_background():
@@ -1818,7 +1821,9 @@ def kernel_switch():
     if rc != 0 or out.strip() != "yes":
         return "not-due"
     tries = _kernel_switch_tries()
-    if tries >= MAX_KERNEL_SWITCH_TRIES:
+    if tries >= MAX_KERNEL_SWITCH_TRIES and \
+            run([KERNEL_SETUP, "status"], timeout=120)[1].strip() != "failed":
+        # a trial start that was lost is due once, however often the key was asked
         return "given-up"
     if _kernel_needs_no_code():
         _kernel_in_background()

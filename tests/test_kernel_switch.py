@@ -251,6 +251,22 @@ def test_the_key_already_in_needs_no_code(world, monkeypatch):
     assert len(in_background(s)) == 1
 
 
+@pytest.mark.parametrize("secure_boot, key, answer", [
+    (False, "not-enrolled", "background"), (True, "enrolled", "background"), (True, "not-enrolled", "code")])
+def test_a_lost_trial_is_repeated_behind_the_sign_in(world, monkeypatch, secure_boot, key, answer):
+    # the code was asked three times before the key went in
+    s = Setup(status="failed", key=key)
+    whole = s.run
+
+    def run(cmd, timeout=0):
+        if cmd[0] == "mokutil":
+            return 0, f"SecureBoot {'enabled' if secure_boot else 'disabled'}\n", ""
+        return whole(cmd, timeout)
+    monkeypatch.setattr(ru, "run", run)
+    ru._count_kernel_switch_try(ru.MAX_KERNEL_SWITCH_TRIES)
+    assert ru.kernel_switch() == answer
+
+
 def test_a_failed_enroll_never_stops_the_start(world, monkeypatch):
     s = Setup(enroll_rc=1, code="")
     monkeypatch.setattr(ru, "run", s.run)
