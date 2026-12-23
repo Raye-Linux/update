@@ -837,3 +837,25 @@ def test_progress_unit_survives_a_burst_of_state_writes():
     # the install rewrites state.json several times a second; the default
     # start limit failed the service and took raye-update-progress.path down
     assert unit_keys("raye-update-progress.service")[("[Unit]", "StartLimitIntervalSec")] == "0"
+
+
+@pytest.mark.parametrize("trial", [True, False])
+def test_a_kernel_trial_is_settled_before_the_packages(paths, monkeypatch, tmp_path, trial):
+    # this start was the trial, and the restart after it is not one any more
+    order = []
+    monkeypatch.setattr(ru, "KERNEL_TRIAL", str(tmp_path / "trial"))
+    if trial:
+        (tmp_path / "trial").write_text("the boot before\n")
+    whole = ru.run
+
+    def run(cmd, *a, **kw):
+        if cmd[0] == ru.KERNEL_SETUP:
+            order.append(cmd[1])
+            return 0, "", ""
+        return whole(cmd, *a, **kw)
+    monkeypatch.setattr(ru, "run", run)
+    monkeypatch.setattr(ru, "install_packages", lambda *a, **kw: order.append("packages") or (True, ""))
+    st = ready_state()
+    ru.arm(st, "restart")
+    ru.install_offline(st, now=1.0)
+    assert order == (["finish", "packages"] if trial else ["packages"])
