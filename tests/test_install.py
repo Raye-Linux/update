@@ -138,7 +138,8 @@ def offline(paths, no_tools, monkeypatch):
     monkeypatch.setattr(ru, "dpkg_half_configured", lambda: rec["dpkg_broken"][0])
     monkeypatch.setattr(ru, "install_firmware",
                         lambda fw: rec["fw"].append(len(fw)) or rec.get("fw_ok", True))
-    rec["run"] = []
+    rec["run"], rec["kernels"] = [], []
+    monkeypatch.setattr(ru, "clean_kernels", rec["kernels"].append)   # test_kernel_updates.py
     monkeypatch.setattr(ru, "run", lambda cmd, timeout=0: rec["run"].append(cmd)
                         or rec.get("run_rc", (0, "", "")))
     return rec
@@ -859,3 +860,12 @@ def test_a_kernel_trial_is_settled_before_the_packages(paths, monkeypatch, tmp_p
     ru.arm(st, "restart")
     ru.install_offline(st, now=1.0)
     assert order == (["finish", "packages"] if trial else ["packages"])
+
+
+@pytest.mark.parametrize("ok, asked", [(True, ["--after-install"]), (False, [])])
+def test_the_old_kernels_go_during_the_update(paths, offline, ok, asked):
+    offline["apt_ok"] = ok
+    st = ready_state()
+    ru.arm(st, "restart")
+    ru.install_offline(st, now=1.0)
+    assert offline["kernels"] == asked

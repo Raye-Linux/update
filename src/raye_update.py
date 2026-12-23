@@ -3231,6 +3231,8 @@ def _install_live(state, pins, offline, now):
     state.lastInstall = {"time": now if now is not None else time.time(), "count": done,
                          "firmware": 0, "ok": rc == 0, "packages": gone}
     if rc == 0:
+        # once this has let go of apt's lock; it waits for a game to end
+        run(["systemctl", "start", "--no-block", "raye-kernel-clean.service"], timeout=60)
         installed = {n.split(":", 1)[0] for n in gone}
         try:
             relaunch_updated_apps(installed)
@@ -3558,13 +3560,20 @@ def install_packages(on_percent, followups=None, on_item=None):
     return rc == 0, out
 
 
+def clean_kernels(when):
+    """At most two kernels stay on a PC: raye-kernel-clean decides which."""
+    _rc, out, err = run([KERNEL_CLEAN, when])
+    for line in (out + err).splitlines():
+        log(line)
+
+
 def kernels_without_room(plan):
     """The kernel packages of the plan when /boot has no room for them, old
     kernels gone first; the rest of the updates goes in without them."""
     new = [p for p in plan if not p["from"] and _NEW_KERNEL.match(p["name"])]
     if not new:
         return set()
-    run([KERNEL_CLEAN, "--before-install"])
+    clean_kernels("--before-install")
     sizes = {"vmlinuz": 0, "initrd.img": 0}
     for path, (size, _mtime) in boot_files().items():
         kind = os.path.basename(path).split("-", 1)[0]
@@ -3690,7 +3699,8 @@ def restart_reasons(state, before, after):
     """Why the install needs a real restart rather than going on to the
     desktop; empty when it does not."""
     why = [p["name"] for p in state.pending if RESTART_PACKAGES.match(p["name"].split(":", 1)[0])]
-    if before != after:
+    # an old kernel that went is nothing new to read
+    if any(before.get(name) != seen for name, seen in after.items()):
         why.append("/boot changed")
     if state.firmware:
         why.append("firmware")
@@ -3862,6 +3872,7 @@ def install_offline(state, now=None, link=None, target=None):
         ok, out = install_packages(screen.progress, on_item=screen.item)
         if ok:
             remove_obsolete()
+            clean_kernels("--after-install")
     finally:
         APT_ENV.pop("DISABLE_APT_SNAPSHOT", None)
     if not ok:

@@ -204,3 +204,20 @@ def test_unattended_removes_old_kernels():
     conf = pathlib.Path(__file__).resolve().parents[2] / "iso/packages/raye-base/release/updates/52raye-unattended-upgrades"
     if conf.exists():
         assert 'Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";' in conf.read_text()
+
+
+def test_what_the_cleaning_says_is_in_the_log(monkeypatch):
+    said, asked = [], []
+    monkeypatch.setattr(ru, "log", said.append)
+    monkeypatch.setattr(ru, "run", lambda cmd, timeout=0: asked.append(cmd) or (0, "raye-kernel-clean: removing A\n", ""))
+    ru.clean_kernels("--after-install")
+    assert asked == [[ru.KERNEL_CLEAN, "--after-install"]]
+    assert said == ["raye-kernel-clean: removing A"]
+
+
+def test_an_old_kernel_that_went_asks_for_no_restart():
+    state = ru.State()
+    before = {"/boot/vmlinuz-1": (1, 1), "/boot/vmlinuz-2": (1, 1)}
+    assert not ru.restart_reasons(state, before, {"/boot/vmlinuz-2": (1, 1)})
+    assert ru.restart_reasons(state, before, {"/boot/vmlinuz-2": (1, 2)})
+    assert ru.restart_reasons(state, before, {"/boot/vmlinuz-2": (1, 1), "/boot/vmlinuz-3": (1, 1)})
