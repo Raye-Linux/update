@@ -151,7 +151,8 @@ NATIVE_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(os.uname().machine, os
 PACKAGE_STATES = ("queued", "installing", "installed", "failed")
 KINDS = ("kernel", "driver", "security", "app", "system")
 ERROR_CODES = ("no-internet", "server", "no-space", "broken", "install-failed",
-               "firmware-failed", "unknown", "interrupted", "repair-failed", "package-failed")
+               "firmware-failed", "unknown", "interrupted", "repair-failed", "package-failed",
+               "boot-full")
 
 # why one repository could not be read, while the others still could
 SOURCE_PROBLEMS = ("offline", "missing", "unsigned", "invalid", "unknown")
@@ -705,10 +706,28 @@ def parse_status(line):
     return m.group(1), m.group(2), float(m.group(3)), m.group(4)
 
 
+_NO_ROOM = re.compile(r"^.*(?:No space left on device|don't have enough free space).*$", re.M)
+
+
+def what_is_full(text):
+    """"boot-full" when /boot ran out of room during an install, "no-space"
+    when the disk did, "" when neither."""
+    m = _NO_ROOM.search(text or "")
+    if not m:
+        return ""
+    line = m.group(0)
+    if re.search(r"['\" ]/boot/", line):
+        return "boot-full"
+    # what compresses the initramfs names no file
+    if not re.search(r"['\" ]/\w", line) and re.search(r"(?:update-initramfs|mkinitramfs|dracut)\b", text):
+        return "boot-full"
+    return "no-space"
+
+
 def classify_error(text):
     """A plain-words code for what apt printed when it failed."""
     t = text or ""
-    if re.search(r"No space left on device|don't have enough free space", t):
+    if _NO_ROOM.search(t):
         return "no-space"
     if re.search(r"Temporary failure resolving|Could not resolve|Network is unreachable|"
                  r"Could not connect|Connection timed out|No route to host", t):
@@ -2413,7 +2432,7 @@ def download(state, gaming=None, asked=False, timeout=None):
         set_error(state, "no-space", f"{total} bytes needed, {free} free")
         return state
     if only_kernels_without_room(state.pending, state.firmware):
-        set_error(state, "no-space", "/boot has no room for the new kernel")
+        set_error(state, "boot-full", "/boot has no room for the new kernel")
         return state
     state.totalBytes, state.downloadedBytes = total, 0
     if total:
@@ -3220,6 +3239,10 @@ def _install_live(state, pins, offline, now):
         state.needsRestart = True
         if rc != 0:
             state.lastInstall["restartSet"] = state.readyId
+        if rc != 0 and what_is_full(out):
+            # a restart would run out of room the same way
+            install_error(state, out)
+            state.readyId, state.needsRestart = "", False
     else:
         state.phase, state.readyId, state.needsRestart = "idle", "", False
         state.totalBytes = state.downloadedBytes = 0
@@ -3857,6 +3880,8 @@ def install_offline(state, now=None, link=None, target=None):
     if skipped:
         # not downloaded, or held back with something that was not: the next check offers them
         log("raye-update: left for the next round: " + ", ".join(p["name"] for p in skipped))
+        if state.error is None and only_kernels_without_room(skipped, []):
+            set_error(state, "boot-full", "/boot has no room for the new kernel")
     clean_downloads()
     screen.set_slow(False)
     screen.progress(100)
@@ -3869,10 +3894,12 @@ def install_offline(state, now=None, link=None, target=None):
 
 
 def install_error(state, out):
-    """The error of a failed install: the package that failed when apt or
-    dpkg names one, never a bare "Something went wrong"."""
-    name = failing_package(out)
-    if name:
+    """The error of a failed install: what was full, or the package that
+    failed when apt or dpkg names one, never a bare "Something went wrong"."""
+    full, name = what_is_full(out), failing_package(out)
+    if full:
+        set_error(state, full, _NO_ROOM.search(out).group(0).strip())
+    elif name:
         set_error(state, "package-failed", name)
     else:
         set_error(state, "install-failed", out)

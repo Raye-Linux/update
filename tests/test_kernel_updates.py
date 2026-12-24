@@ -143,7 +143,7 @@ def test_a_person_is_told_when_only_the_kernel_is_left_and_does_not_fit(
     assert boot.cleaned()
     assert state.phase == phase
     if phase == "error":
-        assert state.error["code"] == "no-space" and state.error["detail"].startswith("/boot")
+        assert state.error["code"] == "boot-full" and state.error["detail"].startswith("/boot")
         assert not state.needsRestart and state.readyId == ""
 
 
@@ -171,7 +171,7 @@ def test_what_only_comes_with_the_kernel_is_no_reason_to_restart(paths, monkeypa
     assert state.phase == phase
     assert "Package: linux-image-7.0.0-56-generic\nPin: version *\nPin-Priority: -1" in seen[0]
     if phase == "error":
-        assert state.error["code"] == "no-space" and not state.needsRestart and state.readyId == ""
+        assert state.error["code"] == "boot-full" and not state.needsRestart and state.readyId == ""
 
 
 def test_a_download_that_no_longer_fits_stops_being_ready(paths, monkeypatch):
