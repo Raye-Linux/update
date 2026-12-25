@@ -1,3 +1,10 @@
+raye-update (3.1.0~dev8) resolute; urgency=medium
+
+  * A start partition that is full from the beginning is named as such too,
+    not as a full disk.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Fri, 25 Dec 2026 04:41:47 +0000
+
 raye-update (3.1.0~dev7) resolute; urgency=medium
 
   * When there is no room to finish an interrupted update, Raye Update keeps

@@ -718,6 +718,9 @@ def what_is_full(text):
     line = m.group(0)
     if re.search(r"['\" ]/boot/", line):
         return "boot-full"
+    # cat names the part of the initramfs it reads, not /boot where it writes
+    if re.search(r"/mkinitramfs-(?:FW|OL)_\w", line):
+        return "boot-full"
     # what compresses the initramfs names no file
     if not re.search(r"['\" ]/\w", line) and re.search(r"(?:update-initramfs|mkinitramfs|dracut)\b", text):
         return "boot-full"

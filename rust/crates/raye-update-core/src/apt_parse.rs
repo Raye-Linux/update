@@ -185,7 +185,12 @@ pub fn what_is_full(text: &str) -> Option<(ErrorCode, String)> {
     let in_the_initramfs = ["update-initramfs", "mkinitramfs", "dracut"]
         .iter()
         .any(|tool| text.contains(tool));
-    let code = if names("/boot/") || (!names_a_file && in_the_initramfs) {
+    // cat names the part of the initramfs it reads, not /boot where it writes
+    let a_part_of_it = line.contains("/mkinitramfs-FW_") || line.contains("/mkinitramfs-OL_");
+    let code = if names("/boot/")
+        || a_part_of_it
+        || (!names_a_file && in_the_initramfs)
+    {
         ErrorCode::BootFull
     } else {
         ErrorCode::NoSpace
@@ -500,6 +505,10 @@ Remv raye-desktop [2.0.0]
         );
         let disk = format!(" cannot copy './usr/lib/a.so' to '/usr/lib/a.so.dpkg-new': {full}\n");
         let code = |text: &str| what_is_full(text).map(|(code, _)| code);
+        for part in ["FW", "OL"] {
+            let early = kept.replace("cat: -:", &format!("cat: /var/tmp/mkinitramfs-{part}_a1B2c3:"));
+            assert_eq!(code(&early), Some(ErrorCode::BootFull));
+        }
         assert_eq!(code(&kept), Some(ErrorCode::BootFull));
         assert_eq!(code(&unpack), Some(ErrorCode::BootFull));
         assert_eq!(code(&build), Some(ErrorCode::NoSpace));

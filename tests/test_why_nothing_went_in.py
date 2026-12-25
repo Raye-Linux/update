@@ -79,6 +79,13 @@ KEPT = ("update-initramfs: Generating /boot/initrd.img-7.0.0-56-generic\n"
         "dpkg: error processing package initramfs-tools (--configure):\n")
 
 
+@pytest.mark.parametrize("part", ["FW", "OL"])
+def test_the_first_and_last_part_of_a_start_file_count_as_boot_too(part):
+    # cat names what it reads, in /var/tmp; what is full is where it writes
+    said = KEPT.replace("cat: -:", f"cat: /var/tmp/mkinitramfs-{part}_a1B2c3:")
+    assert ru.what_is_full(said) == "boot-full"
+
+
 @pytest.mark.parametrize("said, code", [(KEPT, "boot-full"), (DISK, "no-space"),
                                         ("dpkg: error processing package initramfs-tools (--configure):\n", "repair-failed")])
 @pytest.mark.parametrize("fix_sim", ["", "Conf initramfs-tools (0.151 Ubuntu:26.04 [all])\n"])
