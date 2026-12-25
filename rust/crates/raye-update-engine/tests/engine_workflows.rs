@@ -483,6 +483,35 @@ fn snapper_rollback_uses_last_pre_snapshot_and_supports_dry_run_and_apply() -> T
 }
 
 #[test]
+fn rollback_is_refused_when_pkexec_started_it() -> TestResult {
+    let sys = FakeSystem::realistic_raye_fixture();
+    sys.set_last_pre_snapshot(Some("142".to_owned()))?;
+    sys.set_started_by_pkexec(true)?;
+
+    let live = run_rollback(
+        &sys,
+        RollbackOptions {
+            snapshot_id: Some("142".to_owned()),
+            dry_run: false,
+        },
+        |_| {},
+    );
+
+    assert!(matches!(live, Err(UpdateError::ElevationDenied { .. })));
+    assert!(sys.recorded_rollbacks()?.is_empty());
+    let dry = run_rollback(
+        &sys,
+        RollbackOptions {
+            snapshot_id: None,
+            dry_run: true,
+        },
+        |_| {},
+    )?;
+    assert!(dry.dry_run);
+    Ok(())
+}
+
+#[test]
 fn arm_now_exit_codes_and_check_install_now_triggers() -> TestResult {
     // 1) Empty readyId -> NothingToArm (exit code 3)
     let sys_empty = FakeSystem::realistic_raye_fixture();

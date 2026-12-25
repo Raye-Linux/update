@@ -154,6 +154,7 @@ struct FakeState {
     local_hour: u8,
     is_root: bool,
     pkexec_available: bool,
+    started_by_pkexec: bool,
     preflight: PreflightReport,
     held_lock_path: Option<String>,
     /// Number of `sleep_ms` retries after which `held_lock_path` automatically clears (None = stays held).
@@ -329,6 +330,7 @@ Inst linux-image-7.3.8-raye (7.3.8-1 Raye:resolute [amd64])
                 local_hour: 14,
                 is_root: true,
                 pkexec_available: true,
+                started_by_pkexec: false,
                 preflight,
                 held_lock_path: None,
                 release_lock_after_sleeps: None,
@@ -420,6 +422,12 @@ Inst linux-image-7.3.8-raye (7.3.8-1 Raye:resolute [amd64])
         Ok(())
     }
 
+    pub fn set_started_by_pkexec(&self, started: bool) -> Result<()> {
+        let mut st = self.lock()?;
+        st.started_by_pkexec = started;
+        Ok(())
+    }
+
     pub fn write_mock_file(&self, path: impl Into<String>, content: Vec<u8>) -> Result<()> {
         let mut st = self.lock()?;
         st.files.insert(path.into(), content);
@@ -451,6 +459,10 @@ impl SystemBoundary for FakeSystem {
 
     fn pkexec_available(&self) -> bool {
         self.lock().map(|s| s.pkexec_available).unwrap_or(false)
+    }
+
+    fn started_by_pkexec(&self) -> bool {
+        self.lock().map(|s| s.started_by_pkexec).unwrap_or(true)
     }
 
     fn probe_preflight(&self) -> Result<PreflightReport> {

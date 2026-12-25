@@ -93,6 +93,9 @@ pub trait SystemBoundary: std::fmt::Debug + Send + Sync {
     /// Whether Polkit `pkexec` is available on the host for privilege escalation.
     fn pkexec_available(&self) -> bool;
 
+    /// Whether `pkexec` started this process for another account.
+    fn started_by_pkexec(&self) -> bool;
+
     /// Collects host preflight status (disk space, power/battery, metered, game mode, dpkg lock).
     fn probe_preflight(&self) -> Result<PreflightReport>;
 

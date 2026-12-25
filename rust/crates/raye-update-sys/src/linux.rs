@@ -317,6 +317,10 @@ impl SystemBoundary for LinuxSystem {
         Path::new(PKEXEC_PATH).exists()
     }
 
+    fn started_by_pkexec(&self) -> bool {
+        std::env::var_os("PKEXEC_UID").is_some()
+    }
+
     fn probe_preflight(&self) -> Result<PreflightReport> {
         let (on_ac_power, battery_percent) = self.detect_power_and_battery();
         let mut report = PreflightReport {
