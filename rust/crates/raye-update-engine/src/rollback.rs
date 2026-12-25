@@ -38,6 +38,12 @@ where
 {
     if !opts.dry_run {
         require_root_or_elevation(sys, "rollback")?;
+        // The update permission needs no password, and going back does.
+        if sys.started_by_pkexec() {
+            return Err(UpdateError::ElevationDenied {
+                detail: "'rollback' has to be started with sudo".to_owned(),
+            });
+        }
     }
 
     let snapshot_id = resolve_snapshot_id(sys, opts.snapshot_id)?;
