@@ -1,3 +1,9 @@
+raye-update (3.1.0~dev9) resolute; urgency=medium
+
+  * Going back to a restore point from the terminal needs sudo.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Fri, 25 Dec 2026 14:55:56 +0000
+
 raye-update (3.1.0~dev8) resolute; urgency=medium
 
   * A start partition that is full from the beginning is named as such too,
