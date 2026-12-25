@@ -1,3 +1,11 @@
+raye-update (3.1.0~dev7) resolute; urgency=medium
+
+  * When there is no room to finish an interrupted update, Raye Update keeps
+    saying which part of the disk is full, instead of naming a package it
+    could not repair.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Fri, 25 Dec 2026 04:37:21 +0000
+
 raye-update (3.1.0~dev6) resolute; urgency=medium
 
   * When the small part of the disk that starts the PC is full, or the disk

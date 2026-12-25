@@ -1,6 +1,6 @@
 use raye_update_core::apt_parse::{
     classify_apt_error, extract_failing_package, first_protected_removal, is_lock_error,
-    parse_removals,
+    parse_removals, what_is_full,
 };
 use raye_update_core::error::{ErrorCode, Result, UpdateError};
 use raye_update_core::policy::{
@@ -264,6 +264,7 @@ where
 
     let mut ran_apt_fix = false;
     let mut repair_log = sim_text;
+    let mut said = cfg_out.combined();
     if plan_needed {
         on_event(EngineEvent::Phase {
             phase: Phase::Repairing,
@@ -283,6 +284,8 @@ where
         let fix_out = sys.run_command_status(&CommandSpec::new("ionice", fix_args).with_apt_env())?;
         repair_log.push('\n');
         repair_log.push_str(&fix_out.combined());
+        said.push('\n');
+        said.push_str(&fix_out.combined());
         if !fix_out.success() {
             let _ = sys.run_command_status(
                 &CommandSpec::new(
@@ -319,6 +322,16 @@ where
                 ran_dpkg_configure: true,
                 ran_apt_fix_broken: ran_apt_fix,
             });
+        }
+        // no repair ends without room: the reason is what helps, not a package
+        if let Some((code, detail)) = what_is_full(&said) {
+            state.phase = Phase::Error;
+            state.error = Some(StateError {
+                code,
+                detail: detail.clone(),
+            });
+            save_run_state(sys, &mut state)?;
+            return Err(UpdateError::Operation { code, detail });
         }
         let audit_out = sys
             .run_command_status(&CommandSpec::new("dpkg", vec!["--audit".to_owned()]))

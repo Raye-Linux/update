@@ -262,6 +262,27 @@ fn repair_heals_interrupted_install_and_aborts_on_protected_package_removal() ->
 }
 
 #[test]
+fn repair_without_room_says_what_is_full_not_a_package() -> TestResult {
+    let sys = FakeSystem::realistic_raye_fixture();
+    sys.set_dpkg_journal_dirty(true)?;
+    sys.prepend_rule(
+        "dpkg --configure -a",
+        CommandOutput {
+            exit_code: Some(1),
+            stdout: "update-initramfs: Generating /boot/initrd.img-7.0.0-56-generic\n".to_owned(),
+            stderr: "cat: -: No space left on device\n\
+                     dpkg: error processing package initramfs-tools (--configure):\n"
+                .to_owned(),
+        },
+    )?;
+    assert!(run_repair(&sys, |_| {}).is_err());
+    let st = load_state(&sys);
+    assert_eq!(st.phase, Phase::Error);
+    assert_eq!(st.error.map(|e| e.code), Some(ErrorCode::BootFull));
+    Ok(())
+}
+
+#[test]
 fn offline_firmware_skips_install_when_raye_tpm_prepare_fails() -> TestResult {
     let sys = FakeSystem::realistic_raye_fixture();
     let mut state = load_state(&sys);

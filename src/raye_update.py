@@ -2984,6 +2984,7 @@ def heal(state):
         if is_lock_error(out + err) or dpkg_busy():
             return _busy_now(state, phase)
         log(f"raye-update: dpkg --configure -a: {(out + err)[-400:]}")
+    said = (out or "") + (err or "")
     plan, sim = _left_to_fix()
     hit = protected_removed(sim)
     if hit:
@@ -2999,10 +3000,17 @@ def heal(state):
             log(f"raye-update: apt-get -f install: {(out + err)[-400:]}")
             run([*DISK_FAIR, "dpkg", "--configure", "-a",
                  "--force-confdef", "--force-confold"], timeout=None)
+        said += (out or "") + (err or "")
         sim = (out or "") + (err or "") + sim
     if dpkg_needs_repair():
         if dpkg_busy() or is_lock_error(sim):
             return _busy_now(state, phase)
+        # no repair ends without room: the reason is what helps, not a package
+        full = what_is_full(said)
+        if full:
+            log(f"raye-update: the interrupted update could not be repaired ({full})")
+            set_error(state, full, _NO_ROOM.search(said).group(0).strip())
+            return False
         name = failing_package(sim) or failing_package(run(["dpkg", "--audit"], timeout=600)[1])
         log(f"raye-update: the interrupted update could not be repaired ({name or 'no package named'})")
         set_error(state, "repair-failed", name or sim[-300:])

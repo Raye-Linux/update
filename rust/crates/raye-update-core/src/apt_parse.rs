@@ -164,6 +164,35 @@ pub fn is_lock_error(text: &str) -> bool {
         || text.contains("lock was locked by")
 }
 
+/// What ran out of room during an install or a repair: `BootFull` for the
+/// small partition that starts the PC, `NoSpace` for the disk, with the line
+/// that says it. The same rules as `what_is_full` of the Python service.
+#[must_use]
+pub fn what_is_full(text: &str) -> Option<(ErrorCode, String)> {
+    let line = text.lines().find(|l| {
+        l.contains("No space left on device") || l.contains("don't have enough free space")
+    })?;
+    let names = |start: &str| {
+        ['\'', '"', ' ']
+            .iter()
+            .any(|mark| line.contains(&format!("{mark}{start}")))
+    };
+    // what compresses the initramfs names no file
+    let names_a_file = line
+        .split(['\'', '"', ' '])
+        .skip(1)
+        .any(|word| word.starts_with('/') && word.len() > 1);
+    let in_the_initramfs = ["update-initramfs", "mkinitramfs", "dracut"]
+        .iter()
+        .any(|tool| text.contains(tool));
+    let code = if names("/boot/") || (!names_a_file && in_the_initramfs) {
+        ErrorCode::BootFull
+    } else {
+        ErrorCode::NoSpace
+    };
+    Some((code, line.trim().to_owned()))
+}
+
 /// Classifies APT / dpkg stderr into Raye's canonical [`ErrorCode`].
 #[must_use]
 pub fn classify_apt_error(text: &str) -> ErrorCode {
@@ -456,6 +485,29 @@ Remv raye-desktop [2.0.0]
         assert_eq!(
             first_protected_removal(sim).as_deref(),
             Some("raye-desktop")
+        );
+    }
+
+    #[test]
+    fn tells_a_full_start_partition_from_a_full_disk() {
+        let full = "No space left on device";
+        let kept = format!(
+            "update-initramfs: Generating /boot/initrd.img-7.0.0-56-generic\ncat: -: {full}\n"
+        );
+        let unpack = format!(" cannot copy './boot/vmlinuz' to '/boot/vmlinuz.dpkg-new': {full}\n");
+        let build = format!(
+            "update-initramfs: Generating /boot/initrd.img-1\ncp: error writing '/var/tmp/x': {full}\n"
+        );
+        let disk = format!(" cannot copy './usr/lib/a.so' to '/usr/lib/a.so.dpkg-new': {full}\n");
+        let code = |text: &str| what_is_full(text).map(|(code, _)| code);
+        assert_eq!(code(&kept), Some(ErrorCode::BootFull));
+        assert_eq!(code(&unpack), Some(ErrorCode::BootFull));
+        assert_eq!(code(&build), Some(ErrorCode::NoSpace));
+        assert_eq!(code(&disk), Some(ErrorCode::NoSpace));
+        assert_eq!(code("dpkg: error processing package raye-wine\n"), None);
+        assert_eq!(
+            what_is_full(&kept).map(|(_, line)| line).as_deref(),
+            Some("cat: -: No space left on device")
         );
     }
 

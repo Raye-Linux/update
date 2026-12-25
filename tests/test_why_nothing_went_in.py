@@ -5,6 +5,7 @@ import pytest
 import raye_update as ru
 from test_install import offline, ready_state  # noqa: F401 (a fixture)
 from test_live import apt, downloaded  # noqa: F401 (a fixture)
+from test_selfheal import Apt
 
 FULL = "No space left on device"
 # what dpkg and the initramfs said on a PC whose /boot was filled up (2026-12-24)
@@ -68,3 +69,29 @@ def test_an_install_in_use_that_ran_out_of_room_says_so(apt, monkeypatch, out, c
     monkeypatch.setattr(ru, "run_with_status", apt.stream)
     state = ru.download(ru.check(state))
     assert state.phase == "ready" and state.needsRestart and state.error is None
+
+
+# the same after Raye keeps the good start file (raye-base 1.1.0~dev12)
+KEPT = ("update-initramfs: Generating /boot/initrd.img-7.0.0-56-generic\n"
+        f"cat: -: {FULL}\n"
+        "E: mkinitramfs failure 3cpio 1\n"
+        "update-initramfs: failed for /boot/initrd.img-7.0.0-56-generic with 1.\n"
+        "dpkg: error processing package initramfs-tools (--configure):\n")
+
+
+@pytest.mark.parametrize("said, code", [(KEPT, "boot-full"), (DISK, "no-space"),
+                                        ("dpkg: error processing package initramfs-tools (--configure):\n", "repair-failed")])
+@pytest.mark.parametrize("fix_sim", ["", "Conf initramfs-tools (0.151 Ubuntu:26.04 [all])\n"])
+def test_a_repair_without_room_says_so_too(paths, monkeypatch, said, code, fix_sim):
+    # the repair after the restart must not hide the reason behind a package name
+    half = Apt(audit="The following packages are only half configured:\n initramfs-tools\n",
+               fix_sim=fix_sim, stuck=True, fix_rc=100)
+
+    def run(cmd, **kw):
+        rc, out, err = half.run(cmd, **kw)
+        return (1, said, err) if "--configure" in cmd else (rc, out, err)
+    monkeypatch.setattr(ru, "run", run)
+    state = ru.State(phase="idle")
+    assert ru.heal(state) is False
+    assert state.phase == "error" and state.error["code"] == code
+    assert ru.validate(ru.to_json(state)) == []
