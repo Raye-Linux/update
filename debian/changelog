@@ -1,3 +1,11 @@
+raye-update (3.1.0~dev6) resolute; urgency=medium
+
+  * When the small part of the disk that starts the PC is full, or the disk
+    itself is full, Raye Update says so and says what to do. It named a
+    package before.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Fri, 25 Dec 2026 01:18:41 +0000
+
 raye-update (3.1.0~dev5) resolute; urgency=medium
 
   * Broken package sources are repaired before each look for updates.
