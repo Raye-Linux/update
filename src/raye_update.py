@@ -46,6 +46,7 @@ import glob
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1757,6 +1758,86 @@ def wait_for_key(seconds):
         os.close(fd)
 
 
+INPUT_EVENT = struct.Struct("llHHi")      # struct input_event: time, type, code, value
+EV_KEY = 1
+KEYBOARD_KEYS = (28, 57)                  # Enter and space: a power button or a mouse has neither
+KEY_BITS = 96                             # bytes for every key code (KEY_MAX 0x2ff)
+EVIOCGBIT_KEY = (2 << 30) | (KEY_BITS << 16) | (ord("E") << 8) | (0x20 + EV_KEY)
+
+
+def new_keyboards(known):
+    """{path: open file} of the keyboards that are not in `known` yet."""
+    found = {}
+    for path in glob.glob("/dev/input/event*"):
+        if path in known:
+            continue
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            continue
+        try:
+            bits = fcntl.ioctl(fd, EVIOCGBIT_KEY, bytes(KEY_BITS))
+        except OSError:
+            bits = bytes(KEY_BITS)
+        if all(bits[key // 8] >> (key % 8) & 1 for key in KEYBOARD_KEYS):
+            found[path] = fd
+        else:
+            os.close(fd)
+    return found
+
+
+def key_went_down(fd):
+    """True for a new key press among the waiting events, None when the keyboard is gone."""
+    try:
+        data = os.read(fd, INPUT_EVENT.size * 64)
+    except BlockingIOError:
+        return False
+    except OSError:
+        return None
+    if not data:
+        return None
+    whole = len(data) - len(data) % INPUT_EVENT.size
+    return any(kind == EV_KEY and value == 1
+               for _, _, kind, _, value in INPUT_EVENT.iter_unpack(data[:whole]))
+
+
+def watch_keystroke():
+    try:
+        return subprocess.Popen(["plymouth", "watch-keystroke"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+
+
+def wait_for_any_key(seconds):
+    """True when a key is pressed on the boot screen within `seconds`. Plymouth
+    gives keys to a password question first, and one stays behind when the TPM
+    opened the disk: the keyboards are read here too."""
+    import select
+    end = time.monotonic() + seconds
+    watcher, keyboards = watch_keystroke(), {}
+    try:
+        while (left := end - time.monotonic()) > 0:
+            if watcher and watcher.poll() == 0:
+                return True
+            keyboards |= new_keyboards(keyboards)
+            ready = select.select(list(keyboards.values()), [], [], min(left, 0.5))[0]
+            for path, fd in list(keyboards.items()):
+                pressed = key_went_down(fd) if fd in ready else False
+                if pressed:
+                    return True
+                if pressed is None:
+                    os.close(fd)
+                    del keyboards[path]           # it may come back under the same name
+        return False
+    finally:
+        for fd in keyboards.values():
+            os.close(fd)
+        if watcher:
+            watcher.kill()
+            watcher.wait()
+
+
 def _kernel_switch_tries():
     try:
         with open(KERNEL_SWITCH_TRIES) as f:
@@ -1863,7 +1944,10 @@ def kernel_switch():
         if splash:
             message = f"--text=raye:kernel-code:{code}:{minutes}"
             plymouth("display-message", message)
-            pressed = run(["plymouth", "watch-keystroke"], timeout=KERNEL_KEY_WAIT)[0] == 0
+            pressed = wait_for_any_key(KERNEL_KEY_WAIT)
+            if pressed:
+                # the key opened the old password question over the code: away with it
+                plymouth("display-message", "--text=raye:disk-open")
         else:
             plymouth("quit")
             words = KERNEL_WORDS[system_language()]

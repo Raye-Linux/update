@@ -83,26 +83,109 @@ def test_plymouth_shows_the_code_and_watches_for_a_key(world, monkeypatch, press
     setup = Setup()
     message = f"--text=raye:kernel-code:042137:{ru.KERNEL_KEY_WAIT // 60}"
 
-    def run(cmd, timeout):
-        if cmd == ["plymouth", "watch-keystroke"]:
-            assert world["tools"]["plymouth"] == [("display-message", message)]
-            assert timeout == ru.KERNEL_KEY_WAIT
-            setup.calls.append(cmd)
-            return (0 if pressed else 124), "", ""
-        return setup.run(cmd, timeout)
+    waited = []
 
-    monkeypatch.setattr(ru, "run", run)
+    def wait_any(seconds):
+        assert world["tools"]["plymouth"] == [("display-message", message)]
+        waited.append(seconds)
+        return pressed
+
+    monkeypatch.setattr(ru, "run", setup.run)
+    monkeypatch.setattr(ru, "wait_for_any_key", wait_any)
     assert ru.kernel_switch() == ("code" if pressed else "left")
-    assert ["plymouth", "watch-keystroke"] in setup.calls
+    assert waited == [ru.KERNEL_KEY_WAIT]
     assert (["mokutil", "--revoke-import"] in setup.calls) == (not pressed)
     assert world["tools"]["power"] == (["restart"] if pressed else [])
     assert ("quit",) not in world["tools"]["plymouth"]
+    if pressed:
+        assert world["tools"]["plymouth"][-1] == ("display-message", "--text=raye:disk-open")
     if not pressed:
         assert world["tools"]["plymouth"][-2:] == [
             ("hide-message", message), ("display-message", "--text=raye:clear"),
         ]
     assert world["shown"] == []
     assert world["keys"]["waited"] == []
+
+
+class Watcher:
+    """plymouth watch-keystroke: ended with `code`, or still waiting (None)."""
+    def __init__(self, code=None):
+        self.returncode, self.killed = code, False
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
+@pytest.fixture
+def keyboard(monkeypatch):
+    """A keyboard the kernel would show: a pipe instead of /dev/input/event*."""
+    r, w = os.pipe()
+    os.set_blocking(r, False)
+    opened = {"n": 0}
+
+    def keyboards(known):
+        if "kbd" in known:
+            return {}
+        opened["n"] += 1
+        return {"kbd": r}
+    monkeypatch.setattr(ru, "new_keyboards", keyboards)
+    yield w
+    os.close(w)
+
+
+def key_event(kind, code, value):
+    return ru.INPUT_EVENT.pack(0, 0, kind, code, value)
+
+
+def test_a_key_counts_while_plymouth_gives_it_to_an_old_question(monkeypatch, keyboard):
+    # the TPM opened the disk, plymouth still holds the password question:
+    # it takes the key and watch-keystroke never ends
+    watcher = Watcher()
+    monkeypatch.setattr(ru, "watch_keystroke", lambda: watcher)
+    os.write(keyboard, key_event(ru.EV_KEY, 57, 1))
+    assert ru.wait_for_any_key(5) is True
+    assert watcher.killed
+
+
+@pytest.mark.parametrize("event", [(4, 4, 57), (0, 0, 0), (1, 57, 0), (1, 57, 2)])
+def test_only_a_new_key_press_counts(monkeypatch, keyboard, event):
+    # not a scan code, not the end of a report, not a key let go or held since before
+    monkeypatch.setattr(ru, "watch_keystroke", Watcher)
+    os.write(keyboard, key_event(*event))
+    assert ru.wait_for_any_key(0.2) is False
+
+
+def test_plymouth_alone_is_enough(monkeypatch):
+    monkeypatch.setattr(ru, "new_keyboards", lambda known: {})
+    monkeypatch.setattr(ru, "watch_keystroke", lambda: Watcher(0))
+    assert ru.wait_for_any_key(5) is True
+
+
+def test_plymouth_gone_is_no_key(monkeypatch):
+    monkeypatch.setattr(ru, "new_keyboards", lambda known: {})
+    monkeypatch.setattr(ru, "watch_keystroke", lambda: Watcher(1))
+    assert ru.wait_for_any_key(0.2) is False
+    monkeypatch.setattr(ru, "watch_keystroke", lambda: None)
+    assert ru.wait_for_any_key(0.2) is False
+
+
+def test_a_keyboard_pulled_out_does_not_stop_the_wait(monkeypatch):
+    (gone, w), (back, w2) = os.pipe(), os.pipe()
+    os.close(w)
+    os.set_blocking(back, False)
+    fds = [back, gone]
+    monkeypatch.setattr(ru, "new_keyboards", lambda known: {} if known or not fds else {"kbd": fds.pop()})
+    monkeypatch.setattr(ru, "watch_keystroke", Watcher)
+    os.write(w2, key_event(ru.EV_KEY, 28, 1))
+    # the same keyboard is plugged in again: its key counts
+    assert ru.wait_for_any_key(5) is True
+    os.close(w2)
 
 
 def test_french(world, monkeypatch):
