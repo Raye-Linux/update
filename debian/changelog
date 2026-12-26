@@ -1,3 +1,9 @@
+raye-update (3.1.0~dev10) resolute; urgency=medium
+
+  * Old kernels are removed during the update, at most two stay.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Sat, 26 Dec 2026 05:41:54 +0000
+
 raye-update (3.1.0~dev9) resolute; urgency=medium
 
   * Going back to a restore point from the terminal needs sudo.
