@@ -1,3 +1,10 @@
+raye-update (3.1.0~dev12) resolute; urgency=medium
+
+  * Any key on the Raye kernel page restarts the PC, also when the TPM opened
+    the disk.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Sat, 26 Dec 2026 19:02:54 +0000
+
 raye-update (3.1.0~dev10) resolute; urgency=medium
 
   * Old kernels are removed during the update, at most two stay.
