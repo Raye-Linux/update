@@ -3049,6 +3049,40 @@ def _busy_now(state, phase):
     return True
 
 
+def cut_packages():
+    """The packages dpkg marks "must be reinstalled": the power went while
+    it unpacked them."""
+    _rc, out, _ = run(["dpkg-query", "-W", "-f=${binary:Package} ${db:Status-Eflag}\n"], timeout=120)
+    return sorted(line.split()[0] for line in (out or "").splitlines()
+                  if line.split()[1:] == ["reinstreq"])
+
+
+def reinstall_cut(opts=(), held=()):
+    """Install the packages dpkg was cut short on again. apt's -f install
+    only asks dpkg to configure them, which it refuses for ever. Returns
+    what apt said when it could not, or ""."""
+    names = [n for n in cut_packages() if n.split(":", 1)[0] not in held]
+    if not names:
+        return ""
+    cmd = ["apt-get", *apt_opts(), *opts, "-y", "--reinstall", "install", *names]
+    rc, sim, err = run([cmd[0], "-s", *cmd[1:]], timeout=600)
+    hit = protected_removed(sim)
+    if rc != 0 or hit:
+        log(f"raye-update: {', '.join(names)} cannot be installed again: "
+            f"{'it would remove ' + hit if hit else ((sim or '') + (err or ''))[-400:]}")
+        return (sim or "") + (err or "")
+    log(f"raye-update: cut short while unpacking, installed again: {', '.join(names)}")
+    # naming a package marks it as chosen by the person
+    auto = [n for n in run(["apt-mark", "showauto", *names], timeout=120)[1].split() if n in names]
+    rc, out, err = run([*DISK_FAIR, *cmd], timeout=None)
+    if auto:
+        run(["apt-mark", "auto", *auto], timeout=120)
+    if rc == 0:
+        return ""
+    log(f"raye-update: installing again failed: {((out or '') + (err or ''))[-400:]}")
+    return (out or "") + (err or "")
+
+
 def heal(state):
     """Finish what an earlier update left half way, before anything else.
     True when dpkg and apt are whole again, or busy with another install
@@ -3072,6 +3106,7 @@ def heal(state):
             return _busy_now(state, phase)
         log(f"raye-update: dpkg --configure -a: {(out + err)[-400:]}")
     said = (out or "") + (err or "")
+    said += reinstall_cut(["-o", "Acquire::Retries=8"])
     plan, sim = _left_to_fix()
     hit = protected_removed(sim)
     if hit:
@@ -3628,6 +3663,7 @@ def install_packages(on_percent, followups=None, on_item=None):
     followups = [f for f in followups if f not in held]
     with contextlib.ExitStack() as stack:
         pins = stack.enter_context(pins_file(plan, held)) if held else []
+        reinstall_cut([*pins, *FROM_CACHE], held)
         cmd = ["apt-get", *apt_opts(), *pins, "-y", *FROM_CACHE, *upgrade_args(followups)]
         rc, out = run_with_status(cmd, on_status)
         if rc != 0:
