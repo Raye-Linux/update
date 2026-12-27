@@ -1,3 +1,11 @@
+raye-update (3.1.1) resolute; urgency=medium
+
+  * When the power goes in the middle of an update, a package that was only
+    half unpacked is installed again. Before, the update stopped there and
+    Try again did not help.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Sun, 27 Dec 2026 13:53:18 +0000
+
 raye-update (3.1.0) resolute; urgency=medium
 
   * Raye 4.0. The same as 3.1.0~dev12, with its final number.
