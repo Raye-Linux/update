@@ -325,6 +325,7 @@ def checked_everything(state):
 def to_json(state):
     """The file contents: version 2 keys plus the old keys of version 1."""
     d = asdict(state)
+    d["pending"] = [with_release_name(p) for p in d["pending"]]
     d["checkedEverything"] = checked_everything(state)
     legacy = state.phase
     if legacy in ("armed", "installing"):
@@ -345,6 +346,23 @@ def to_json(state):
     return d
 
 
+def with_release_name(p):
+    """A row as the file has it. Settings calls the whole set by the version
+    of raye-system: for the step to 4.0 that is the name of the release, and
+    the package's own version stands beside it."""
+    if p.get("name") != "raye-system" or not is_next(p) or not next_applies():
+        return p
+    release = p["origin"].split("/")[0].removeprefix("Raye:")
+    return {**p, "to": release, "version": p.get("to", "")}
+
+
+def without_release_name(p):
+    """The row as this program works with it: the version of the package."""
+    if not isinstance(p, dict) or p.get("name") != "raye-system" or not isinstance(p.get("version"), str):
+        return p
+    return {**{k: v for k, v in p.items() if k != "version"}, "to": p["version"]}
+
+
 def from_json(d):
     """A State from the file contents, version 1 or 2; unknown keys ignored."""
     if not isinstance(d, dict):
@@ -360,6 +378,8 @@ def from_json(d):
                      pausedUntil=paused)
     known = {f.name for f in fields(State)}
     state = State(**{k: v for k, v in d.items() if k in known})
+    if isinstance(state.pending, list):
+        state.pending = [without_release_name(p) for p in state.pending]
     state.version = 2
     if validate(to_json(state)):
         return State(pausedUntil=_num(d.get("pausedUntil")),

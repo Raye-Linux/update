@@ -18,7 +18,7 @@ def fake_tool(bin_dir, name, body):
 def run_notify(tmp_path, state, answer="later", arm_rc=0, plasma_rc=0, lang="C.UTF-8", language=""):
     (tmp_path / "state.json").write_text(json.dumps(state))
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     log = tmp_path / "notify.log"
     calls = tmp_path / "calls.log"
     fake_tool(bin_dir, "notify-send", f'printf "%s\\n" "$@" > {log}\necho {answer}')
@@ -217,3 +217,61 @@ def test_installed_updates_notify_once(tmp_path):
     (tmp_path / "bin").rename(tmp_path / "bin1")
     (tmp_path / "notify.log").unlink()
     assert run_notify(tmp_path, state, answer="") is None
+
+
+# --- the step to Raye 4.0 ---------------------------------------------------------------
+
+RELEASE = {"version": 2, "phase": "ready", "needsRestart": True, "pending": [
+    {"name": "raye-system", "from": "1.0.48.1.5", "to": "4.0", "version": "1.1.1.1", "restart": True},
+    {"name": "firefox-l10n-uk", "from": "1", "to": "2", "restart": True}]}
+
+
+def release_notice(tmp_path, monkeypatch, shown=False, **more):
+    news = tmp_path / "news-shown"
+    if shown:
+        news.write_text("")
+    monkeypatch.setenv("RAYE_NEWS_SHOWN", str(news))
+    monkeypatch.setenv("RAYE_NEWS_WAIT", "0")
+    return run_notify(tmp_path, RELEASE, **more)
+
+
+def test_the_new_raye_is_called_by_its_name(tmp_path, monkeypatch):
+    out = release_notice(tmp_path, monkeypatch)
+    assert "Raye 4.0 is ready to install\nIt is downloaded. Restart now to install it.\n" in out
+    assert "firefox" not in out and "1.1.1.1" not in out
+
+
+def test_restart_now_works_from_that_notice(tmp_path, monkeypatch):
+    release_notice(tmp_path, monkeypatch, answer="restart")
+    assert run_notify.calls[0] == "raye-update arm --then restart"
+
+
+def test_the_new_raye_in_all_languages(tmp_path, monkeypatch):
+    titles = set()
+    for language in ("en", "fr", "es", "de", "pt_BR", "it", "hu", "ru", "uk"):
+        own = tmp_path / language
+        own.mkdir()
+        lines = release_notice(own, monkeypatch, language=language).splitlines()
+        title = [line for line in lines if "Raye 4.0" in line]
+        assert len(title) == 1 and "firefox" not in lines[-1]
+        titles.add(title[0])
+    assert len(titles) == 9
+
+
+def test_no_second_word_after_the_new_year_window(tmp_path, monkeypatch):
+    assert release_notice(tmp_path, monkeypatch, shown=True) is None
+
+
+def test_the_notice_waits_and_looks_again(tmp_path):
+    # installed meanwhile: after the wait there is nothing to say
+    (tmp_path / "bin").mkdir()
+    slept = tmp_path / "slept"
+    fake_tool(tmp_path / "bin", "sleep", f"""echo $1 > {slept}
+echo '{{"version": 2, "phase": "armed"}}' > {tmp_path / "state.json"}""")
+    assert run_notify(tmp_path, RELEASE) is None
+    assert slept.read_text() == "240\n"
+
+
+def test_other_updates_do_not_wait(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAYE_NEWS_WAIT", "60")
+    assert "Updates are ready" in run_notify(tmp_path, {**RELEASE, "pending": RELEASE["pending"][1:]})

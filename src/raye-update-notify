@@ -10,6 +10,11 @@ seen_reboot=${XDG_STATE_HOME:-$HOME/.local/state}/raye/updates-reboot-notified
 # packages that take effect at a restart, installed while the PC runs
 flag=${RAYE_REBOOT_REQUIRED:-/run/reboot-required}
 boot_id=${RAYE_BOOT_ID:-/proc/sys/kernel/random/boot_id}
+# Raye 4.0: the New Year window tells it too. It makes this file when it does,
+# at most a few minutes after midnight or after the sign-in.
+seen_release=${XDG_STATE_HOME:-$HOME/.local/state}/raye/release-notified
+told=${RAYE_NEWS_SHOWN:-/var/lib/raye-new-year/2027-news-shown}
+told_wait=${RAYE_NEWS_WAIT:-240}
 [ -r "$state" ] || exit 0
 
 # Russian and Ukrainian: which of their three forms $count takes
@@ -28,6 +33,7 @@ key = ""
 count = 0
 names = []
 reason = ""
+release = ""
 if "phase" in s:
     pending = s.get("pending") or []
     fw = s.get("firmware") or []
@@ -42,6 +48,9 @@ if "phase" in s:
             items += [f"fw:{f.get('deviceId', '')}={f.get('to', '')}" for f in fw]
             mode = "ready"
             key = hashlib.sha1("\n".join(sorted(items)).encode()).hexdigest()[:12]
+            # the step to a new Raye: raye-system carries its name
+            release = next((str(p.get("to", "")) for p in wait
+                            if p.get("name") == "raye-system" and p.get("version")), "")
             count = len(names)
     elif s.get("phase") == "waiting" and (pending or fw):
         names = [p.get("name", "") for p in pending] + [f.get("device", "") for f in fw]
@@ -85,6 +94,7 @@ print(key)
 print(count)
 print(", ".join(n.split(":")[0] for n in names[:3]) + (", …" if len(names) > 3 else ""))
 print(reason)
+print(release)
 PY
 )
 mode=$(printf '%s\n' "$info" | sed -n 1p)
@@ -92,6 +102,7 @@ ready=$(printf '%s\n' "$info" | sed -n 2p)
 count=$(printf '%s\n' "$info" | sed -n 3p)
 names=$(printf '%s\n' "$info" | sed -n 4p)
 reason=$(printf '%s\n' "$info" | sed -n 5p)
+release=$(printf '%s\n' "$info" | sed -n 6p)
 [ -n "$mode" ] && [ -n "$ready" ] || exit 0
 
 if [ "$mode" = reboot ]; then
@@ -344,6 +355,18 @@ fi
 
 [ "$(cat "$seen" 2>/dev/null)" = "$ready" ] && exit 0
 mkdir -p "$(dirname "$seen")"
+if [ -n "$release" ] && [ "$(cat "$seen_release" 2>/dev/null)" != "$release" ]; then
+    if [ -z "${RAYE_NEWS_WAITED:-}" ]; then
+        # one of the two is enough; then look again, it may be installing by now
+        sleep "$told_wait"
+        RAYE_NEWS_WAITED=1 exec sh "$0"
+    fi
+    echo "$release" > "$seen_release"
+    if [ -e "$told" ]; then
+        echo "$ready" > "$seen"
+        exit 0
+    fi
+fi
 echo "$ready" > "$seen"
 
 # the language of the session (LANGUAGE, as Settings writes it), else of the formats
@@ -433,6 +456,30 @@ Redémarrage requis : $names"
 Restart required: $names"
          now="Restart now"; later="Later" ;;
 esac
+
+if [ -n "$release" ]; then
+    case "$lang" in
+        es*) title="Raye $release está listo para instalarse"
+             body="Ya está descargado. Reinicia ahora para instalarlo." ;;
+        de*) title="Raye $release ist bereit zur Installation"
+             body="Es ist heruntergeladen. Starten Sie jetzt neu, um es zu installieren." ;;
+        pt*) title="Raye $release está pronto para ser instalado"
+             body="O download terminou. Reinicie agora para instalá-lo." ;;
+        it*) title="Raye $release è pronto per l'installazione"
+             body="Il download è completato. Riavvia ora per installarlo." ;;
+        fr*) title="Raye $release est prêt à être installé"
+             body="Le téléchargement est terminé. Redémarrez maintenant pour l'installer." ;;
+        # Machine translation (2026-12), please review.
+        hu*) title="A Raye $release telepítésre kész"
+             body="A letöltés befejeződött. A telepítéshez indítsa újra most." ;;
+        ru*) title="Версия Raye $release готова к установке"
+             body="Она загружена. Перезагрузите сейчас, чтобы установить её." ;;
+        uk*) title="Версія Raye $release готова до встановлення"
+             body="Її завантажено. Перезавантажте зараз, щоб установити її." ;;
+        *)   title="Raye $release is ready to install"
+             body="It is downloaded. Restart now to install it." ;;
+    esac
+fi
 
 answer=$(notify-send --app-name="Raye Update" --icon=system-software-update \
     --action=restart="$now" --action=later="$later" --wait "$title" "$body")

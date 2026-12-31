@@ -364,6 +364,29 @@ def test_at_midnight_it_is_offered_without_a_network(pc):
     assert json.load(open(ru.NEXT_INFO))["open"] is True and os.path.exists(ru.NEXT_READY)
 
 
+def test_the_file_calls_the_set_raye_4_and_the_program_keeps_the_version(pc):
+    prepared(pc)
+    assert ru.arm(ru.load(), "restart") == 0        # before: nothing has that name
+    assert all("version" not in p for p in json.load(open(ru.STATE))["pending"])
+    pc.offers = [SECURITY, SYSTEM.replace("(4.0 ", "(9.1.1 "), NEW]
+    pc.now, pc.up = utc(1, 0), pc.up + 8 * 3600
+    st = look(pc)
+    row = [p for p in json.load(open(ru.STATE))["pending"] if p["name"] == "raye-system"][0]
+    assert (row["to"], row["version"]) == ("4.0", "9.1.1")
+    mine = [p for p in st.pending if p["name"] == "raye-system"][0]
+    assert mine["to"] == "9.1.1" and "version" not in mine
+    # written and read again and again, and by the look that follows
+    ru.save(ru.load())
+    assert ru.load() == st and look(pc).readyId == st.readyId
+    assert ru.arm(ru.load(), "restart") == 0
+
+
+def test_a_pc_with_4_shows_versions_as_always(pc, tmp_path):
+    (tmp_path / "os-release").write_text('VERSION_ID="4.0"\n')
+    row = {"name": "raye-system", "from": "1.1.1.1", "to": "1.1.1.2", "origin": "Raye:4.0/resolute"}
+    assert ru.with_release_name(row) == row == ru.without_release_name(row)
+
+
 def test_once_open_it_stays_open(pc):
     prepared(pc)
     pc.now, pc.up = utc(1, 0), pc.up + 8 * 3600

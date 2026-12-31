@@ -369,6 +369,10 @@ before midnight. The last packages of Raye 3 (`LAST_OF_3`) still come.
  `releaseOpen` (string, default `""`): `"4.0"` once it has
 opened here.
 
+While the step to Raye 4.0 is in `pending`, the row of `raye-system` has the
+name of the release in `to` ("4.0") and the version of the package in
+`version`: a page that calls the set by that row says "Raye 4.0".
+
 `keptNewer` (list, default `[]`): names of packages that are newer on this
 PC than in the archive, as after leaving a beta. They are never offered and
 keep their version until the archive has a newer one. A reader has nothing
