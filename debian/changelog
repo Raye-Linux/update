@@ -1,3 +1,10 @@
+raye-update (3.1.1.2) resolute; urgency=medium
+
+  * A PC that has not taken Raye 3.9 yet still gets it before midnight when
+    4.0 is already on the server.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Thu, 31 Dec 2026 12:10:00 +0000
+
 raye-update (3.1.1.1) resolute; urgency=medium
 
   * Raye 4.0 downloads by itself on a PC with Raye 3 and opens on 1 January

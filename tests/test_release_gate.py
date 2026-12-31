@@ -33,6 +33,7 @@ def pc(monkeypatch, paths, tmp_path):
         now, country, server = utc(31, 17), "FR", True
         up = 100.0
         offers = [SECURITY, SYSTEM, NEW]
+        last = {}       # what the archive still has of 3.9: name -> line
         calls, missing, metered = [], 0, False
 
         def zone(self, name):
@@ -71,17 +72,24 @@ def pc(monkeypatch, paths, tmp_path):
     monkeypatch.setattr(ru, "configured_sources", lambda: ["x"])
     pc.free = 50 << 30
 
-    def held(cmd):
-        text = "".join(open(o.split("=", 1)[1]).read() for o in cmd
+    def preferences(cmd):
+        return "".join(open(o.split("=", 1)[1]).read() for o in cmd
                        if o.startswith("Dir::Etc::Preferences="))
+
+    def offered(cmd, line):
+        name, text = line.split()[1], preferences(cmd)
+        if name in pc.last and f"Package: {name}\nPin: version {ru.LAST_OF_3[name]}\nPin-Priority: 1003\n" in text:
+            return pc.last[name]
+        return "" if name in held(text) else line
+
+    def held(text):
         return {m[1] for m in re.finditer(r"Package: (\S+)\nPin: version \S+\nPin-Priority: (?:1002|-1)\n", text)}
 
     def run(cmd, timeout=0):
         pc.calls.append(cmd)
         out = ""
         if cmd[:2] == ["apt-get", "-s"]:
-            skip = held(cmd)
-            out = "".join(line for line in pc.offers if line.split()[1] not in skip)
+            out = "".join(offered(cmd, line) for line in pc.offers)
         elif "--print-uris" in cmd and pc.missing and f"Dir::Cache::archives={ru.NEXT_DIR}/" in cmd:
             out = f"'http://x/raye-system.deb' raye-system.deb {pc.missing} SHA256:0\n"
         elif "-d" in cmd and f"Dir::Cache::archives={ru.NEXT_DIR}/" in cmd:
@@ -275,6 +283,70 @@ def test_a_set_chosen_before_midnight_does_not_take_4_in_when_it_opens(pc):
     pc.now, pc.up = utc(1, 1), pc.up + 8 * 3600
     st = look(pc)
     assert st.phase == "armed" and names(st) == ["sudo"]
+
+
+# --- a PC that has not taken Raye 3.9 yet, with 4.0 on the server ---------------------
+
+SHELL = "Inst raye-shell [1.0.37.1] (1.1.1 Raye:4.0/resolute [amd64])\n"
+SHELL_39 = "Inst raye-shell [1.0.37.1] (1.0.37.2 Raye:4.0/resolute [amd64])\n"
+GREETING = "Inst raye-new-year (1.0.1 Raye:4.0/resolute [all])\n"
+
+
+@pytest.fixture
+def behind(pc, monkeypatch):
+    before = ru.dpkg_installed()
+    monkeypatch.setattr(ru, "dpkg_installed", lambda *a: {
+        **before, "raye-shell": ("1.0.37.1", "raye-shell", "1.0.37.1")})
+    pc.offers, pc.last = [SHELL, SYSTEM, NEW, GREETING], {"raye-shell": SHELL_39}
+    return pc
+
+
+def test_3_9_comes_before_midnight_and_4_does_not(behind):
+    st = look(behind)
+    assert {p["name"]: p["to"] for p in st.pending} == {"raye-shell": "1.0.37.2", "raye-new-year": "1.0.1"}
+    assert "raye-shell" in st.releaseHeld and not ru.offers_next(st)
+    assert ru.arm(st, "restart") == 0
+
+
+def test_3_9_chosen_before_midnight_stays_chosen(behind):
+    st = look(behind)
+    ru.arm(st, "restart", at=utc(1, 3))
+    ru.save(st)
+    st = look(behind)
+    assert st.phase == "armed" and names(st) == ["raye-new-year", "raye-shell"]
+    ru.hold_store_apps(ru.load())
+    assert "Package: raye-shell\nPin: version 1.0.37.2\nPin-Priority: 1003\n" in ru.hold_text()
+
+
+def test_after_midnight_4_comes_without_3_9_first(behind):
+    look(behind)
+    behind.now, behind.up = utc(1, 0), behind.up + 8 * 3600
+    st = look(behind)
+    assert {p["name"]: p["to"] for p in st.pending}["raye-shell"] == "1.1.1" and st.releaseHeld == []
+
+
+def test_3_9_gone_from_the_server_keeps_the_package_as_it_is(behind):
+    behind.last = {}
+    assert names(look(behind)) == ["raye-new-year"]
+
+
+def test_the_pins_never_bring_an_older_version():
+    def pins(name, version):
+        return ru.next_pins([name], {name: (version, name, version)} if version else {})
+    assert "1003" in pins("raye-shell", "1.0.37.1") and "Pin: version 1.0.37.1\nPin-Priority: 1002" in \
+        pins("raye-shell", "1.0.37.1")
+    assert "1003" not in pins("raye-shell", "1.1.0~beta3")
+    assert "1003" not in pins("raye-new-year", "1.1") and "Pin: version 1.0*" in pins("raye-new-year", "1.0")
+    assert pins("raye-shell", None).index("1003") < pins("raye-shell", None).index("-1")
+    assert "1003" not in pins("raye-firmware", None)
+
+
+def test_what_belongs_to_3_9():
+    def waits(name, to):
+        return ru.is_next({"name": name, "to": to, "origin": "Raye:4.0/resolute"})
+    assert not waits("raye-shell", "1.0.37.2") and waits("raye-shell", "1.1.1")
+    assert not waits("raye-new-year", "1.0.1") and waits("raye-new-year", "1.1")
+    assert not waits("raye-wine-i386:i386", ru.LAST_OF_3["raye-wine-i386"]) and waits("raye-firmware", "1")
 
 
 # --- at midnight -----------------------------------------------------------------

@@ -44,6 +44,7 @@ import atexit
 import contextlib
 import hashlib
 import fcntl
+import fnmatch
 import glob
 import json
 import os
@@ -1256,9 +1257,8 @@ def hold_text():
     in the archive, and 4.0 before it opens, at their installed version."""
     installed = dpkg_installed()
     names = {a["name"].split(":", 1)[0] for a in load_held_names()} | store_owned_names()
-    # above the 1001 of raye-pins.pref, which would let Plasma's part of 4.0 in
     return pin_text(names | set(_OLDER_NAMES) - set(_NEXT_NAMES), installed) \
-        + pin_text(_NEXT_NAMES, installed, 1002, missing=True)
+        + next_pins(_NEXT_NAMES, installed)
 
 
 def pin_text(names, installed, priority=1001, missing=False):
@@ -1363,7 +1363,7 @@ def simulate_updates():
     for _ in range(HOLD_ROUNDS):
         installed = dpkg_installed() if kept or held else {}
         opts = preferences_opts(f"newer-here-{os.getpid()}", pin_text(kept - held, installed)
-                                + pin_text(held, installed, 1002, missing=True)) if kept or held else []
+                                + next_pins(held, installed)) if kept or held else []
         rc, out, err = run(["apt-get", "-s", *APT_OPTS, *opts, *upgrade_args()])
         if rc != 0:
             return rc, [], out, err
@@ -1426,14 +1426,122 @@ OS_RELEASE = "/etc/os-release"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 ZONEINFO = "/usr/share/zoneinfo"
 LOCALTIME = "/etc/localtime"
+
+# The last packages of Raye 3. The server names all it has "4.0" once 4.0 is
+# out: these never wait, else a PC that has not taken Raye 3.9 yet would get
+# neither 3.9 nor 4.0 before midnight.
+LAST_OF_3 = {name: version for version, names in (
+    ("1.0*", "raye-new-year"),
+    ("0.1.0",
+        "raye-dotnet-desktop"),
+    ("0.5~beta1",
+        "libraye-archive-dev libraye-archive0 raye-archive"),
+    ("1.0.3",
+        "qml6-module-org-raye-account raye-account raye-community"),
+    ("1.0.37.2",
+        "grub-theme-raye plymouth-theme-raye raye-cursor-theme raye-hyprland raye-icon-theme "
+        "raye-plasma-standard raye-polkit-agent raye-shell raye-sound-theme raye-style "
+        "raye-theme sddm-theme-raye"),
+    ("1.0.48.1.5",
+        "raye-archive-keyring raye-desktop raye-gaming raye-kernel raye-release raye-system "
+        "raye-windows-apps"),
+    ("1.0.6",
+        "raye-app-identity raye-calendar raye-clock raye-controlpanel raye-graphics "
+        "raye-regedit raye-scan raye-taskmanager xdg-desktop-portal-raye"),
+    ("1.1.4-1",
+        "raye-scx"),
+    ("11.14+raye2",
+        "raye-proton"),
+    ("11.22-1~raye7",
+        "raye-wine raye-wine-compat raye-wine-extras raye-wine-gecko raye-wine-gecko-i386 "
+        "raye-wine-i386 raye-wine-mono"),
+    ("2.0.24.1",
+        "raye-settings"),
+    ("2.0.9",
+        "raye-store raye-windows-ui"),
+    ("25.12.3+raye27.1",
+        "raye-files"),
+    ("3.0.2",
+        "calamares-settings-raye qml6-module-org-raye-setup raye-first-run"),
+    ("4:25.12.3-0ubuntu1+raye7",
+        "konsole konsole-kpart raye-kde-dolphin"),
+    ("4:6.6.7-0ubuntu0.1+raye2",
+        "libpowerdevilcore2 powerdevil powerdevil-data powerdevil-dev"),
+    ("4:6.6.7-0ubuntu0.1+raye8",
+        "plasma-desktop plasma-desktop-data plasma-desktop-dev sddm-theme-breeze"),
+    ("4:6.6.7-0ubuntu0.1+raye9",
+        "libbatterycontrol6 libkfontinst6 libkfontinstui6 libklipper6 libklookandfeel6 "
+        "libkmpris6 libkworkspace6-6 libnotificationmanager1 libtaskmanager6 "
+        "plasma-session-wayland plasma-session-x11 plasma-workspace plasma-workspace-data "
+        "plasma-workspace-dev"),
+    ("580.196.11-0ubuntu0.26.04.1+raye1",
+        "linux-modules-nvidia-580-7.0.14-44r5-raye linux-modules-nvidia-580-7.3.8-r1-raye "
+        "linux-modules-nvidia-580-7.3.8-r1v3-raye "
+        "linux-modules-nvidia-580-open-7.0.14-44r5-raye "
+        "linux-modules-nvidia-580-open-7.3.8-r1-raye "
+        "linux-modules-nvidia-580-open-7.3.8-r1v3-raye"),
+    ("595.112.13-0ubuntu0.26.04.1+raye1",
+        "linux-modules-nvidia-595-open-7.0.14-44r5-raye "
+        "linux-modules-nvidia-595-open-7.3.8-r1-raye "
+        "linux-modules-nvidia-595-open-7.3.8-r1v3-raye"),
+    ("6.30.223.271-29ubuntu1+raye1",
+        "linux-modules-broadcom-sta-7.0.14-44r5-raye"),
+    ("6.30.223.271-29ubuntu1+raye2",
+        "linux-modules-broadcom-sta-7.3.8-r1-raye linux-modules-broadcom-sta-7.3.8-r1v3-raye"),
+    ("620.85.02-0ubuntu0.26.04.1+raye1",
+        "linux-modules-nvidia-620-open-7.0.14-44r5-raye "
+        "linux-modules-nvidia-620-open-7.3.8-r1-raye "
+        "linux-modules-nvidia-620-open-7.3.8-r1v3-raye"),
+    ("7.0.0-44.44+raye5",
+        "linux-headers-7.0.14-44r5-raye linux-image-7.0.14-44r5-raye"),
+    ("7.3.8+raye1",
+        "linux-headers-7.3.8-r1-raye linux-headers-7.3.8-r1v3-raye linux-headers-raye "
+        "linux-image-7.3.8-r1-raye linux-image-7.3.8-r1v3-raye linux-image-raye linux-raye "
+        "raye-kernel-v3 raye-kernel-v3-modules-broadcom-sta "
+        "raye-kernel-v3-modules-broadcom-wl"),
+    ("7.3.8+raye1+6.30.223.271",
+        "linux-modules-broadcom-sta-raye linux-modules-broadcom-wl-raye"),
+    ("7.3.8+raye1+nv580.196.11",
+        "linux-modules-nvidia-580-open-raye linux-modules-nvidia-580-raye"),
+    ("7.3.8+raye1+nv595.112.13",
+        "linux-modules-nvidia-595-open-raye"),
+    ("7.3.8+raye1+nv620.85.02",
+        "linux-modules-nvidia-620-open-raye"),
+    ("7.3.8+raye1.2",
+        "raye-kernel-v3-nvidia-580 raye-kernel-v3-nvidia-580-open "
+        "raye-kernel-v3-nvidia-595-open raye-kernel-v3-nvidia-620-open"),
+) for name in names.split()}
+
 _NEXT_NAMES = []              # packages of 4.0 held in this run
 _NEXT_FOR = [None]            # the state of this run
+
+
+def is_last_of_3(name, version):
+    """This version of the package is part of Raye 3.9."""
+    last = LAST_OF_3.get(name)
+    return last is not None and fnmatch.fnmatchcase(version, last)
 
 
 def is_next(p):
     """An update that belongs to 4.0. Raye Update itself never waits: it is
     what opens 4.0, and what a repair of this would come in."""
-    return bool(NEXT_ORIGIN.match(p.get("origin", ""))) and p["name"].split(":", 1)[0] != "raye-update"
+    name = p["name"].split(":", 1)[0]
+    return bool(NEXT_ORIGIN.match(p.get("origin", ""))) and name != "raye-update" \
+        and not is_last_of_3(name, p.get("to", ""))
+
+
+def next_pins(names, installed):
+    """apt preferences that keep 4.0 out: the last version of Raye 3 may
+    come, else the package stays as it is. The numbers are above the 1001 of
+    raye-pins.pref, which would let Plasma's part of 4.0 in."""
+    text = ""
+    for name in sorted(names):
+        last, mine = LAST_OF_3.get(name), installed.get(name)
+        if last and (not mine or is_last_of_3(name, mine[0])
+                     or version_newer(last.rstrip("*"), mine[0])):
+            text += f"Package: {name}\nPin: version {last}\nPin-Priority: 1003\n\n"
+        text += pin_text([name], installed, 1002, missing=True)
+    return text
 
 
 def next_applies():
