@@ -340,7 +340,7 @@ def to_json(state):
     else:
         reason = ""
     d.update({"state": legacy, "updates": state.count,
-              "packages": [p.get("name", "") for p in state.pending],
+              "packages": [p.get("name", "") for p in state.pending if isinstance(p, dict)],
               "reason": reason, "checked": state.lastCheck,
               "ready_id": state.readyId, "paused_until": state.pausedUntil})
     return d
