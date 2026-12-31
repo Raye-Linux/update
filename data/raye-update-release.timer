@@ -1,0 +1,11 @@
+[Unit]
+Description=Open Raye 4.0 soon after the start, when midnight passed while the PC was off
+# there only while 4.0 is downloaded and has not opened
+ConditionPathExists=/var/cache/raye-update/release/complete
+
+[Timer]
+OnBootSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

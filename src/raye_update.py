@@ -18,6 +18,7 @@
     raye-update install-offline        what raye-update-install.service runs at start-up
     raye-update install-live auto|now  what raye-update-live@.service runs
     raye-update live-ended             what it runs once stopped, killed or not
+    raye-update release                what raye-update-release.service runs: 4.0 before it opens
     raye-update progress               taskbar progress while downloading (user side)
     raye-update archive-check          is Raye's own archive wired up coherently?
                                        (no root; RAYE_RELEASE makes it strict)
@@ -65,6 +66,7 @@ GAME_SESSIONS = "/run/user/*/raye-game-mode/active"
 GAME_WAIT_STEP = 60
 GAME_WAIT_MAX = 90 * 60
 ARCHIVES = "/var/cache/apt/archives"
+APT_LISTS = "/var/lib/apt/lists"
 FIRMWARE_CACHE = "/var/cache/raye-update/firmware"
 RAYE_TPM = "/usr/libexec/raye-tpm"   # not in PATH
 UBUNTU_MIRRORS = "/usr/libexec/raye-ubuntu-mirrors"
@@ -295,6 +297,8 @@ class State:
     secondsLeft: int = 0          # while downloading, 0 when it cannot be told
     storeApps: list = field(default_factory=list)   # [{"name", "from", "to", "origin"}]: the Store's
     keptNewer: list = field(default_factory=list)   # names whose archive only has an older version
+    releaseHeld: list = field(default_factory=list)   # packages of 4.0, held until it opens
+    releaseOpen: str = ""         # "4.0" once it has opened on this PC
 
 
 # --- the state file ---------------------------------------------------------
@@ -609,7 +613,7 @@ def _installed(pattern):
 
 def raye_kernel_followups():
     """kernel_followups() for this PC, from dpkg and the apt indexes."""
-    if not FOLLOW_RAYE_KERNEL:
+    if not FOLLOW_RAYE_KERNEL or _NEXT_NAMES:
         return []
     # once linux-raye is published, kernel updates come through it, and
     # raye-kernel-setup installs it only after the key that signs it is in:
@@ -1247,20 +1251,25 @@ def _store_entry(p):
 
 
 def hold_text():
-    """apt preferences that keep the Store's apps, and what is newer here
-    than in the archive, at their installed version."""
+    """apt preferences that keep the Store's apps, what is newer here than
+    in the archive, and 4.0 before it opens, at their installed version."""
     installed = dpkg_installed()
     names = {a["name"].split(":", 1)[0] for a in load_held_names()} | store_owned_names()
-    return pin_text(names | set(_OLDER_NAMES), installed)
+    # above the 1001 of raye-pins.pref, which would let Plasma's part of 4.0 in
+    return pin_text(names | set(_OLDER_NAMES) - set(_NEXT_NAMES), installed) \
+        + pin_text(_NEXT_NAMES, installed, 1002, missing=True)
 
 
-def pin_text(names, installed):
-    """apt preferences that keep these packages at their installed version."""
+def pin_text(names, installed, priority=1001, missing=False):
+    """apt preferences that keep these packages at their installed version,
+    and (missing) the ones that are not here out."""
     text = ""
     for name in sorted(names):
         mine = installed.get(name)
         if mine:
-            text += f"Package: {name}\nPin: version {mine[0]}\nPin-Priority: 1001\n\n"
+            text += f"Package: {name}\nPin: version {mine[0]}\nPin-Priority: {priority}\n\n"
+        elif missing:
+            text += f"Package: {name}\nPin: version *\nPin-Priority: -1\n\n"
     return text
 
 
@@ -1277,6 +1286,8 @@ def hold_store_apps(state):
     _HELD_NAMES[:] = [a for a in state.storeApps if isinstance(a, dict) and a.get("name")]
     _OLDER_NAMES[:] = [n for n in state.keptNewer if isinstance(n, str)] \
         if isinstance(state.keptNewer, list) else []
+    _NEXT_NAMES[:] = [n for n in state.releaseHeld if isinstance(n, str)] \
+        if isinstance(state.releaseHeld, list) else []
     write_holds()
 
 
@@ -1313,7 +1324,7 @@ def preferences_opts(name, text):
 # updates beside them included. Nothing goes back: these stay as they are
 # until the archive has something newer.
 _OLDER_NAMES = []
-OLDER_ROUNDS = 3        # keeping one can bring up another
+HOLD_ROUNDS = 5         # keeping one can bring up another
 
 
 def is_older(p):
@@ -1322,31 +1333,416 @@ def is_older(p):
 
 
 def simulate_updates():
-    """apt's own list of updates, without older versions: (rc, pending,
-    output, errors). The Store's apps are not held here: the look finds
-    their updates too. Asked anew each time, so what the archive has caught
-    up with is offered again."""
-    before = list(_OLDER_NAMES)
-    kept, pending = set(), []
-    for _ in range(OLDER_ROUNDS):
-        opts = preferences_opts("newer-here", pin_text(kept, dpkg_installed())) if kept else []
+    """apt's own list of updates, without older versions and without 4.0
+    before it opens: (rc, pending, output, errors). The Store's apps are not
+    held here: the look finds their updates too. Asked anew each time, so
+    what the archive has caught up with is offered again."""
+    before = (list(_OLDER_NAMES), list(_NEXT_NAMES))
+    kept, held, wait, pending = set(), set(), None, []
+    if _NEXT_NAMES:
+        _NEXT_NAMES.clear()
+        write_holds()
+        _VERB.clear()
+    for _ in range(HOLD_ROUNDS):
+        installed = dpkg_installed() if kept or held else {}
+        opts = preferences_opts("newer-here", pin_text(kept - held, installed)
+                                + pin_text(held, installed, 1002, missing=True)) if kept or held else []
         rc, out, err = run(["apt-get", "-s", *APT_OPTS, *opts, *upgrade_args()])
         if rc != 0:
             return rc, [], out, err
         pending = parse_simulation(out)
         older = {p["name"].split(":", 1)[0] for p in pending if is_older(p)}
-        if not older - kept:
+        coming = {p["name"].split(":", 1)[0] for p in pending if is_next(p)}
+        if coming and wait is None:
+            # a Raye installed in part is finished first: its sign-in screen
+            # depends on it
+            wait = next_held(_NEXT_FOR[0] or load()) and not split_raye_sources(pending)
+        if not wait:
+            coming = set()
+        if not (older - kept or coming - held):
             break
         kept |= older
-        _OLDER_NAMES[:] = sorted(kept)
+        held |= coming
+        _OLDER_NAMES[:], _NEXT_NAMES[:] = sorted(kept), sorted(held)
         write_holds()
         _VERB.clear()           # worked out with the older ones in it
-    if sorted(kept) != before:
-        _OLDER_NAMES[:] = sorted(kept)
+    if (sorted(kept), sorted(held)) != before:
+        _OLDER_NAMES[:], _NEXT_NAMES[:] = sorted(kept), sorted(held)
         write_holds()
-        if kept:
+        if kept and sorted(kept) != before[0]:
             log("raye-update: newer here than in the archive, kept: " + ", ".join(sorted(kept)[:12]))
-    return 0, [p for p in pending if not is_older(p)], out, ""
+    return 0, [p for p in pending if not is_older(p) and not (wait and is_next(p))], out, ""
+
+
+# --- Raye 4.0 opens at midnight ---------------------------------------------
+#
+# Owner, 2026-12-31: Raye 4.0 is on the server some hours early. A PC of the
+# 3 line downloads it by itself, into a folder of its own, and says nothing;
+# it is offered, and can install, from 1 January 00:00 where the person
+# lives. Everything else (Ubuntu's security updates, Raye Update itself)
+# goes on as always.
+#
+# Nothing of this outlives the day: the packages are held by options of our
+# own apt runs, worked out again at each check, never by a file in /etc.
+NEXT = "4.0"
+NEXT_ORIGIN = re.compile(r"^Raye:4(\.\d+)*/")
+NEXT_YEAR = 2027
+NEXT_END = 1798804800         # 2027-01-01 12:00 UTC: midnight has passed everywhere
+NEXT_GIVE_UP = 1799020800     # 2027-01-04 00:00 UTC: by the PC's own clock, when no server ever answers
+NEXT_DIR = "/var/cache/raye-update/release"
+NEXT_READY = "/run/raye-update/ready-release"       # for the New Year greeting: "4.0"
+NEXT_INFO = "/run/raye-update/release.json"         # and what it needs for its countdown
+NEXT_CLOCK = "/run/raye-update/release-clock.json"
+NEXT_LOOK = 3600              # until it is downloaded: a look about every hour
+NEXT_OFFLINE_LOOK = 300       # downloaded, no server answered yet
+NEXT_OPENED = "/run/raye-update/release-opening"    # the opening was started once since the start
+# the server's own time, so that the PC's clock cannot open it early. The
+# first also says the country the request came from; nothing is sent.
+NEXT_CLOCKS = ("https://dl.rayelinux.com/cdn-cgi/trace",
+               "https://raye-linux.github.io/packages/dists/resolute/InRelease",
+               # a PC clock far off breaks TLS: the plain answer has the time too
+               "http://dl.rayelinux.com/")
+OS_RELEASE = "/etc/os-release"
+BOOT_ID = "/proc/sys/kernel/random/boot_id"
+ZONEINFO = "/usr/share/zoneinfo"
+LOCALTIME = "/etc/localtime"
+_NEXT_NAMES = []              # packages of 4.0 held in this run
+_NEXT_FOR = [None]            # the state of this run
+
+
+def is_next(p):
+    """An update that belongs to 4.0. Raye Update itself never waits: it is
+    what opens 4.0, and what a repair of this would come in."""
+    return bool(NEXT_ORIGIN.match(p.get("origin", ""))) and p["name"].split(":", 1)[0] != "raye-update"
+
+
+def next_applies():
+    """This PC runs Raye 3 or older and is not on Dev, where 4.0 is out."""
+    try:
+        with open(OS_RELEASE) as f:
+            m = re.search(r'^VERSION_ID="?(\d+)', f.read(), re.M)
+    except OSError:
+        return False
+    return bool(m) and int(m.group(1)) < 4 and current_channel() != "dev"
+
+
+def offers_next(state):
+    """4.0 is among the updates of a PC that does not have it yet."""
+    return any(is_next(p) for p in state.pending) and next_applies()
+
+
+def since_boot():
+    """Seconds since the start, sleep included; no clock setting moves it."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def ask_server_time(url):
+    """(server time, country or "") from one small answer; None without one."""
+    import email.utils
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(url, headers={"User-Agent": "raye-update"})
+    try:
+        try:
+            answer = urllib.request.urlopen(request, timeout=8)
+        except urllib.error.HTTPError as e:
+            answer = e                  # its Date is as good
+        with answer:
+            text = answer.read(4096).decode("utf-8", "replace") if url.endswith("/trace") else ""
+            date = answer.headers.get("Date")
+        ts = re.search(r"^ts=(\d+(?:\.\d+)?)$", text, re.M)
+        loc = re.search(r"^loc=([A-Z]{2})$", text, re.M)
+        if ts:
+            return float(ts.group(1)), loc.group(1) if loc else ""
+        return email.utils.parsedate_to_datetime(date).timestamp(), ""
+    except Exception:      # noqa: BLE001 - no network, no name, a clock too wrong for TLS
+        return None
+
+
+def server_time():
+    """(time now, country) by the server's clock, None when none answered
+    since this start. Asked once per start, then counted on from there."""
+    try:
+        with open(BOOT_ID) as f:
+            boot = f.read().strip()
+    except OSError:
+        boot = ""
+    try:
+        with open(NEXT_CLOCK) as f:
+            c = json.load(f)
+        if c["boot"] == boot and since_boot() >= c["at"]:
+            return c["time"] + since_boot() - c["at"], c["country"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    for url in NEXT_CLOCKS:
+        found = ask_server_time(url)
+        if found:
+            write_public(NEXT_CLOCK, json.dumps({"boot": boot, "at": since_boot(), "time": found[0],
+                                                 "country": found[1]}), 0o600)
+            return found
+    return None
+
+
+def write_public(path, text, mode=0o644):
+    """Written beside and renamed, so a reader never sees half of it."""
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".new-")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def new_year_in(zone):
+    """1 January 00:00 in a zone file, in seconds since 1970; None if unreadable."""
+    import datetime
+    import zoneinfo
+    try:
+        with open(zone, "rb") as f:
+            tz = zoneinfo.ZoneInfo.from_file(f)
+        return datetime.datetime(NEXT_YEAR, 1, 1, tzinfo=tz).timestamp()
+    except (OSError, ValueError):
+        return None
+
+
+def new_years_of(country):
+    """Every midnight the country has (one for France, six for the US)."""
+    found = set()
+    try:
+        with open(os.path.join(ZONEINFO, "zone.tab")) as f:
+            for line in f:
+                part = line.split()
+                if not line.startswith("#") and len(part) >= 3 and part[0] == country:
+                    found.add(new_year_in(os.path.join(ZONEINFO, part[2])))
+    except OSError:
+        pass
+    return found - {None}
+
+
+def opening_time(country):
+    """When 4.0 opens here. The PC's time zone counts when the country has
+    that midnight; else (a journey, a VPN, a zone set to be early) the later
+    of the two. Without a time zone the PC runs on UTC."""
+    mine = new_year_in(LOCALTIME)
+    theirs = new_years_of(country)
+    if mine is None:
+        mine = NEXT_END - 12 * 3600
+    if theirs and mine not in theirs:
+        mine = max(mine, *theirs)
+    return min(mine, NEXT_END)
+
+
+def next_gate():
+    """{"open", "opensAt", "now" (server's, or None)}. With no answer from a
+    server it stays shut, and not longer than 3 January by the PC's clock."""
+    known = server_time()
+    if known is None:
+        return {"open": time.time() >= NEXT_GIVE_UP, "opensAt": opening_time(""), "now": None}
+    opens = opening_time(known[1])
+    return {"open": known[0] >= opens, "opensAt": opens, "now": known[0]}
+
+
+@contextlib.contextmanager
+def next_folder(wait=False):
+    """Yields True while the folder of 4.0 is ours: the download holds it."""
+    os.makedirs(os.path.join(NEXT_DIR, "partial"), mode=0o755, exist_ok=True)
+    fd = os.open(os.path.join(NEXT_DIR, ".in-use"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+    finally:
+        os.close(fd)
+
+
+def next_downloading():
+    if not os.path.isdir(NEXT_DIR):
+        return False
+    with next_folder() as mine:
+        return not mine
+
+
+def next_held(state):
+    """4.0 stays out of this run. Once open it stays open."""
+    if not next_applies():
+        return False
+    if state.armed:
+        # chosen before midnight: the restart installs what was shown then,
+        # and 4.0 only when it was in it
+        return not offers_next(state)
+    if state.releaseOpen == NEXT:
+        return False
+    if next_downloading() or not next_gate()["open"]:
+        return True
+    state.releaseOpen = NEXT
+    log(f"raye-update: Raye {NEXT} is open")
+    return False
+
+
+def next_listed():
+    """The lists on this PC name 4.0."""
+    for path in glob.glob(os.path.join(APT_LISTS, "*_InRelease")):
+        try:
+            with open(path, errors="replace") as f:
+                head = f.read(2000)
+        except OSError:
+            continue
+        if re.search(r"^Origin: Raye$", head, re.M) and re.search(r"^Version: 4\b", head, re.M):
+            return True
+    return False
+
+
+def next_debs():
+    return glob.glob(os.path.join(NEXT_DIR, "*.deb"))
+
+
+def take_next(state):
+    """At midnight: what was downloaded for 4.0 goes to apt's folder, the
+    normal check finds it there. True when all of it was here: that check
+    then needs no network."""
+    if not next_debs() or next_held(state):
+        return False
+    with next_folder() as mine:
+        if not mine:
+            return False
+        whole = os.path.exists(os.path.join(NEXT_DIR, "complete"))
+        for deb in next_debs():
+            try:
+                shutil.move(deb, os.path.join(ARCHIVES, os.path.basename(deb)))
+            except OSError as e:
+                whole = False
+                log(f"raye-update: {os.path.basename(deb)} is downloaded again: {e}")
+        shutil.rmtree(NEXT_DIR, ignore_errors=True)
+    return whole
+
+
+def next_apt():
+    """apt's options for the download of 4.0: a folder of its own, where no
+    install looks, and the Store's apps still left alone."""
+    held = preferences_opts("release-download", pin_text(
+        {a["name"].split(":", 1)[0] for a in load_held_names()} | store_owned_names()
+        | set(_OLDER_NAMES), dpkg_installed()))
+    return [*held, "-o", f"Dir::Cache::archives={NEXT_DIR}/"]
+
+
+def next_missing():
+    """Bytes of 4.0 still to download; None when apt cannot say."""
+    rc, out, _ = run(["apt-get", "--print-uris", *apt_opts(), "-qq", *upgrade_args()])
+    return parse_print_uris(out) if rc == 0 else None
+
+
+def download_next():
+    """Download 4.0 beside everything else, at a moment good for it (not on
+    a metered network, a low battery or during a game), without a word in
+    the state. True when all of it is here."""
+    with next_folder() as mine:
+        if not mine:
+            return False
+        # this run only downloads: 4.0 is not held in it
+        _NEXT_NAMES.clear()
+        _HELD[:] = next_apt()
+        _VERB.clear()
+        complete = os.path.join(NEXT_DIR, "complete")
+        with contextlib.suppress(OSError):
+            os.unlink(complete)
+        missing = next_missing()
+        if missing:
+            on_ac, battery = battery_level()
+            reason = why_wait(on_ac, battery, is_metered(), is_gaming())
+            free = free_bytes(NEXT_DIR)
+            if reason:
+                log(f"raye-update: Raye {NEXT} downloads later ({reason})")
+            elif free is not None and free < missing + SPARE_BYTES:
+                log(f"raye-update: no room to download Raye {NEXT}: {missing} bytes needed, {free} free")
+            else:
+                rc, out, err = run(["apt-get", *apt_opts(), "-y", "-d", *upgrade_args()], timeout=None)
+                if rc != 0:
+                    log(f"raye-update: Raye {NEXT} did not download whole: {(out + err)[-300:]}")
+                missing = next_missing()
+        if missing != 0 or not next_debs():
+            return False
+        write_public(complete, "")
+        return True
+
+
+def tell_next(state, ready, gate):
+    """The two small files the New Year greeting reads."""
+    try:
+        if ready:
+            write_public(NEXT_READY, NEXT + "\n")
+        elif os.path.exists(NEXT_READY):
+            os.unlink(NEXT_READY)
+        write_public(NEXT_INFO, json.dumps({
+            "release": NEXT, "ready": ready, "open": state.releaseOpen == NEXT, "opensAt": gate["opensAt"],
+            "clockOffset": None if gate["now"] is None else round(time.time() - gate["now"], 1)}))
+    except OSError as e:
+        log(f"raye-update: the New Year greeting cannot be told: {e}")
+
+
+def next_look(ready, gate):
+    """Seconds until the next look: at the opening once all is here, else
+    about every hour, spread so that not every PC asks at once."""
+    import random
+    hour = random.uniform(NEXT_LOOK * 0.5, NEXT_LOOK * 1.5)
+    if gate["now"] is None:
+        return NEXT_OFFLINE_LOOK if ready else hour
+    left = gate["opensAt"] - gate["now"]
+    if left <= 0:
+        return NEXT_OFFLINE_LOOK if ready else hour
+    return left + 1 if ready else min(hour, left + random.uniform(1, 300))
+
+
+def look_again_in(seconds):
+    """Wakes the normal run: by the time since the start, and a little later
+    by the clock, for a PC that slept in between (the first stands still then)."""
+    import random
+    if not os.path.isdir(SYSTEMD_RUN_DIR):
+        return
+    unit = "raye-update-release-next"
+    at = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(time.time() + seconds + random.uniform(20, 80)))
+    run(["systemctl", "stop", unit + ".timer"], timeout=60)
+    run(["systemd-run", "--no-block", "--quiet", f"--on-active={int(seconds) + 1}", f"--on-calendar={at}",
+         "--timer-property=AccuracySec=1s", f"--unit={unit}",
+         "systemctl", "start", "--no-block", "raye-update.service"], timeout=60)
+
+
+def prepare_next():
+    """`release`, what raye-update-release.service runs after each look and
+    shortly after the start: downloads 4.0, tells the greeting, and sets
+    the clock for the opening."""
+    state = load()
+    if not next_applies():
+        shutil.rmtree(NEXT_DIR, ignore_errors=True)
+        return 0
+    if state.releaseOpen == NEXT and not next_debs():
+        tell_next(state, bool(state.readyId) and offers_next(state), next_gate())
+        return 0
+    if is_paused(state):
+        return 0                    # the timer comes back after the pause
+    gate = next_gate()
+    # open already: the normal look takes it, with what is here
+    ready = bool(next_debs()) if gate["open"] else next_listed() and download_next()
+    if not gate["open"]:
+        gate = next_gate()          # the download can take a while
+    tell_next(state, ready, gate)
+    if gate["open"] and ready and not state.armed and not os.path.exists(NEXT_OPENED):
+        # once: a look that cannot open it (a repair that fails) would start
+        # this again and again
+        write_public(NEXT_OPENED, "")
+        run(["systemctl", "start", "--no-block", "raye-update.service"], timeout=60)
+    elif time.time() < NEXT_GIVE_UP:
+        look_again_in(next_look(ready, gate))
+    return 0
+
+
+def start_prepare_next():
+    """After a look: the download has a unit of its own, so that "Check for
+    updates" never waits for it."""
+    if next_applies() and os.path.isdir(SYSTEMD_RUN_DIR):
+        run(["systemctl", "start", "--no-block", "raye-update-release.service"], timeout=60)
 
 
 def apt_opts():
@@ -2061,8 +2457,10 @@ def update_lists(on_percent=None, timeout=3600):
     return rc, out, ""
 
 
-def list_updates(on_percent=None, timeout=3600):
+def list_updates(on_percent=None, timeout=3600, refresh=True):
     """(pending, broken sources, error text or "").
+
+    refresh=False works with the lists as they were last read.
 
     `pending` is None when nothing could be worked out; `broken` is None when
     the question was never reached (so what we already knew is kept).
@@ -2076,6 +2474,10 @@ def list_updates(on_percent=None, timeout=3600):
     repository failed we know nothing, and saying "up to date" to a machine
     that reached nothing is worse than saying nothing at all.
     """
+    if not refresh:
+        _VERB.clear()
+        rc, pending, out, err = simulate_updates()
+        return (None if rc != 0 else pending), None, (err or out if rc != 0 else "")
     rc, out, err = update_lists(on_percent, timeout)
     text = (out or "") + "\n" + (err or "")
     if rc != 0 and is_lock_error(text):
@@ -2490,13 +2892,15 @@ def take_check_asked(now=None):
     return age < ASKED_LOCK_WAIT + 3600
 
 
-def check(state, now=None, lists_timeout=3600, firmware=True, asked=False):
+def check(state, now=None, lists_timeout=3600, firmware=True, asked=False, refresh=True):
     """Read the lists and work out the pending set. firmware=False keeps the
     firmware already known (a look right before an install or a restart:
     fwupd can take minutes and has nothing to do with apt's versions).
     asked: a person pressed "Check for updates" and watches the page: an apt
     lock another install holds (a fresh system's first start) is waited for,
-    still "Checking", instead of "Waiting" until the timer comes back."""
+    still "Checking", instead of "Waiting" until the timer comes back.
+    refresh=False: with the lists as they are (4.0 opens, without a network)."""
+    _NEXT_FOR[0] = state
     state.phase, state.waitReason, state.error = "checking", "", None
     state.checkPercent = 0
     save_run(state)
@@ -2505,12 +2909,12 @@ def check(state, now=None, lists_timeout=3600, firmware=True, asked=False):
         save_run(state)
     _refresh_insider_source()
     try:
-        pending, broken, err = list_updates(show if CHECK_PROGRESS else None, lists_timeout)
+        pending, broken, err = list_updates(show if CHECK_PROGRESS else None, lists_timeout, refresh)
         waited = 0
         while asked and pending is None and is_lock_error(err) and waited < ASKED_LOCK_WAIT:
             nap(ASKED_LOCK_NAP)
             waited += ASKED_LOCK_NAP
-            pending, broken, err = list_updates(show if CHECK_PROGRESS else None, lists_timeout)
+            pending, broken, err = list_updates(show if CHECK_PROGRESS else None, lists_timeout, refresh)
     finally:
         state.checkPercent = 0
     if pending is None and not is_lock_error(err) and dpkg_half_configured():
@@ -2536,7 +2940,7 @@ def check(state, now=None, lists_timeout=3600, firmware=True, asked=False):
     owned = store_owned_names()
     state.storeApps = [_store_entry(p) for p in pending if is_store_app(p, owned)]
     pending = [p for p in pending if not is_store_app(p, owned)]
-    state.keptNewer = list(_OLDER_NAMES)
+    state.keptNewer, state.releaseHeld = list(_OLDER_NAMES), list(_NEXT_NAMES)
     hold_store_apps(state)
     firmware = list_firmware() if firmware else state.firmware
     key = settle(state, pending, firmware)
@@ -2644,7 +3048,7 @@ def newer_since_the_check(state, timeout=3600):
     if {(p["name"], p["to"]) for p in pending} == {(p["name"], p["to"]) for p in state.pending}:
         return False
     state.pending, state.count = pending, len(pending)
-    state.keptNewer = list(_OLDER_NAMES)
+    state.keptNewer, state.releaseHeld = list(_OLDER_NAMES), list(_NEXT_NAMES)
     state.readyId = ""
     settle(state, pending, state.firmware)
     state.kernelChange = any(p["kind"] == "kernel" for p in pending)
@@ -2859,7 +3263,7 @@ def arm_broken(state, now, link=None, target=None):
     """Arm the set with a restart in BROKEN_RESTART_DELAY seconds when a
     broken release is installed and its fix is downloaded. True when armed."""
     broken = broken_installed(state.pending)
-    if not broken or not state.readyId or state.armed:
+    if not broken or not state.readyId or state.armed or offers_next(state):
         return False
     if arm(state, "restart", now + BROKEN_RESTART_DELAY, now, link, target) != 0:
         return False
@@ -3611,7 +4015,7 @@ def restart_decision(state, now, hour, gaming, on_ac=True):
     if state.armed and state.armed.get("at") and state.armed["at"] <= now:
         return "scheduled"
     if state.autoRestart and state.phase in ("ready", "armed") and state.readyId \
-            and on_ac and not in_active_hours(hour, state.activeHours["start"], state.activeHours["end"]):
+            and not offers_next(state) and on_ac and not in_active_hours(hour, state.activeHours["start"], state.activeHours["end"]):
         return "auto"
     return None
 
@@ -4247,6 +4651,7 @@ def run_auto(state, command, now):
         retry_soon()
     if DIAGNOSE:
         write_diagnostic(after, now)
+    start_prepare_next()
     return rc
 
 
@@ -4287,7 +4692,10 @@ def _run_auto(state, command, now):
         if SELF_FIRST:
             rescue_myself()
         return 1
-    state = check(state, now, asked=take_check_asked())
+    if take_next(state):
+        state = check(state, now, asked=take_check_asked(), refresh=False)
+    else:
+        state = check(state, now, asked=take_check_asked())
     if SELF_FIRST and state.phase in ("idle", "ready"):
         update_myself_first(state)
     if command == "auto" and state.phase in ("idle", "ready") and (state.pending or state.firmware):
@@ -4583,6 +4991,7 @@ def main(argv):
         return shutdown_screen()           # no lock: an "auto" run may hold it
     if command == "auto" and not wait_out_game():
         log("raye-update: a game is still running, the lists are read at the next look")
+        start_prepare_next()
         return 0
     if command in ("check", "auto"):
         return run_auto(load(), command, time.time())   # saves through save_run
@@ -4590,6 +4999,8 @@ def main(argv):
         return run_live(args, time.time())
     if command == "live-ended":
         return live_ended()
+    if command == "release":
+        return prepare_next()
     if command == "arm-if-split":
         return arm_if_split(time.time())
     if command == "catch-up":

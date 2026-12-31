@@ -23,6 +23,9 @@ override_dh_installsystemd:
 	# from inside this unit, and the stop in the new preinst killed that
 	# apt half way, every run again (1.0.9 to 1.0.11)
 	dh_installsystemd --name=raye-update --no-enable --no-start --no-stop-on-upgrade raye-update.service
+	dh_installsystemd --name=raye-update-release raye-update-release.timer
+	# it downloads while an upgrade of this package may run
+	dh_installsystemd --name=raye-update-release --no-enable --no-start --no-stop-on-upgrade --no-restart-after-upgrade raye-update-release.service
 	dh_installsystemd --name=raye-update-restart raye-update-restart.timer
 	dh_installsystemd --name=raye-update-restart --no-enable --no-start raye-update-restart.service
 	dh_installsystemd --name=raye-update-shutdown-screen --no-start raye-update-shutdown-screen.service

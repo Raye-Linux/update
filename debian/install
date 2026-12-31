@@ -2,6 +2,8 @@ src/raye-update usr/bin
 src/raye-update-notify usr/libexec
 data/raye-update.service usr/lib/systemd/system
 data/raye-update.timer usr/lib/systemd/system
+data/raye-update-release.service usr/lib/systemd/system
+data/raye-update-release.timer usr/lib/systemd/system
 data/raye-update-install.service usr/lib/systemd/system
 data/raye-update-live@.service usr/lib/systemd/system
 data/raye-update-restart.service usr/lib/systemd/system

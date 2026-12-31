@@ -363,6 +363,11 @@ from its `extras.json`. Raye Update never lists, downloads or installs them
 (they are held at their installed version in its apt runs); the Store shows
 them and installs them itself.
 
+`releaseHeld` (list, default `[]`): names of the packages of Raye 4.0 that
+this PC keeps back until it opens. Not for a page: nothing is said about 4.0
+before midnight. `releaseOpen` (string, default `""`): `"4.0"` once it has
+opened here.
+
 `keptNewer` (list, default `[]`): names of packages that are newer on this
 PC than in the archive, as after leaving a beta. They are never offered and
 keep their version until the archive has a newer one. A reader has nothing

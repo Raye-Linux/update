@@ -1,3 +1,16 @@
+raye-update (3.1.1.1) raye; urgency=medium
+
+  * Raye 4.0 downloads by itself on a PC with Raye 3 and opens on 1 January
+    at midnight where the person lives. Until then nothing of it installs,
+    also not at a restart. It never restarts the PC by itself.
+  * The time comes from the server, not from the PC's clock. Without any
+    answer nothing waits longer than 3 January.
+  * All other updates come as always.
+  * After leaving a beta, older packages are no longer offered, and they no
+    longer stop the other updates.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Thu, 31 Dec 2026 11:00:00 +0000
+
 raye-update (3.1.1) resolute; urgency=medium
 
   * When the power goes in the middle of an update, a package that was only

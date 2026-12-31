@@ -1,0 +1,13 @@
+[Unit]
+Description=Download Raye 4.0 before it opens
+Documentation=https://github.com/Raye-Linux/update
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/raye-update release
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+TimeoutStartSec=infinity
