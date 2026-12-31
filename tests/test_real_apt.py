@@ -114,3 +114,23 @@ def test_the_install_takes_what_is_downloaded_and_leaves_the_rest(real_apt):
     ok, out = ru.install_packages(lambda pct: None)
     assert ok, out
     assert ru.cached_set(st.pending) == [p for p in st.pending if p["name"] == "alpha"]
+
+
+def test_an_older_version_in_the_archive_does_not_stop_the_others(real_apt, tmp_path, monkeypatch):
+    # a PC back from a beta: alpha is newer here, and Raye's pin names the
+    # older one of the archive
+    root = tmp_path / "root"
+    status = root / "var/lib/dpkg/status"
+    status.write_text(status.read_text().replace("Package: alpha\nStatus: install ok installed\nVersion: 1\n",
+                                                 "Package: alpha\nStatus: install ok installed\nVersion: 3.0\n"))
+    (root / "etc/apt/preferences.d/raye-pins.pref").write_text(
+        "Package: alpha\nPin: release o=Raye\nPin-Priority: 1001\n")
+    monkeypatch.setattr(ru, "DPKG_STATUS", str(status))
+    monkeypatch.setattr(ru, "APT_PREFERENCES", str(tmp_path / "none"))
+    monkeypatch.setattr(ru, "_OLDER_NAMES", [])
+    plain = ru.run(["apt-get", "-s", "-y", *ru.APT_OPTS, *ru.UPGRADE])
+    assert plain[0] != 0 and "Packages were downgraded" in plain[1] + plain[2]
+    st = ru.download(ru.check(ru.State()))
+    assert (st.phase, names(st.pending)) == ("ready", ["beta"])
+    ok, out = ru.install_packages(lambda pct: None)
+    assert ok, out

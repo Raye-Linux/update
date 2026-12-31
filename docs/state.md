@@ -363,6 +363,11 @@ from its `extras.json`. Raye Update never lists, downloads or installs them
 (they are held at their installed version in its apt runs); the Store shows
 them and installs them itself.
 
+`keptNewer` (list, default `[]`): names of packages that are newer on this
+PC than in the archive, as after leaving a beta. They are never offered and
+keep their version until the archive has a newer one. A reader has nothing
+to show for them.
+
 ## Outside the state file
 
 - `/run/reboot-required` and `/run/reboot-required.pkgs` (Ubuntu's own

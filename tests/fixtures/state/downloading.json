@@ -68,5 +68,6 @@
   "checkPercent": 0,
   "bytesPerSecond": 4194304,
   "secondsLeft": 12,
-  "storeApps": []
+  "storeApps": [],
+  "keptNewer": []
 }

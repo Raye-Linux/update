@@ -294,6 +294,7 @@ class State:
     bytesPerSecond: int = 0       # while downloading
     secondsLeft: int = 0          # while downloading, 0 when it cannot be told
     storeApps: list = field(default_factory=list)   # [{"name", "from", "to", "origin"}]: the Store's
+    keptNewer: list = field(default_factory=list)   # names whose archive only has an older version
 
 
 # --- the state file ---------------------------------------------------------
@@ -1246,9 +1247,15 @@ def _store_entry(p):
 
 
 def hold_text():
-    """apt preferences that keep the Store's apps at their installed version."""
+    """apt preferences that keep the Store's apps, and what is newer here
+    than in the archive, at their installed version."""
     installed = dpkg_installed()
     names = {a["name"].split(":", 1)[0] for a in load_held_names()} | store_owned_names()
+    return pin_text(names | set(_OLDER_NAMES), installed)
+
+
+def pin_text(names, installed):
+    """apt preferences that keep these packages at their installed version."""
     text = ""
     for name in sorted(names):
         mine = installed.get(name)
@@ -1268,10 +1275,21 @@ def hold_store_apps(state):
     """Hold the Store's apps in every apt run of Raye Update from now on
     (not in the Store's own: the file is passed to ours only)."""
     _HELD_NAMES[:] = [a for a in state.storeApps if isinstance(a, dict) and a.get("name")]
-    text = hold_text()
+    _OLDER_NAMES[:] = [n for n in state.keptNewer if isinstance(n, str)] \
+        if isinstance(state.keptNewer, list) else []
+    write_holds()
+
+
+def write_holds():
+    """The preferences file every apt run of ours reads (apt_opts)."""
+    _HELD[:] = preferences_opts("store-apps", hold_text())
+
+
+def preferences_opts(name, text):
+    """apt's options for a preferences file with `text`; [] when there is
+    nothing to hold or it cannot be written."""
     if not text:
-        _HELD[:] = []
-        return
+        return []
     try:
         with open(APT_PREFERENCES) as f:
             base = f.read().rstrip("\n") + "\n\n"
@@ -1279,15 +1297,56 @@ def hold_store_apps(state):
         base = ""
     try:
         os.makedirs(PINS_DIR, mode=0o755, exist_ok=True)
-        path = os.path.join(PINS_DIR, "store-apps")
+        path = os.path.join(PINS_DIR, name)
         with open(path + ".new", "w") as f:
             f.write(base + text)
         os.replace(path + ".new", path)
     except OSError as e:
-        log(f"raye-update: the Store's apps could not be held back: {e}")
-        _HELD[:] = []
-        return
-    _HELD[:] = ["-o", f"Dir::Etc::Preferences={path}"]
+        log(f"raye-update: packages could not be held back: {e}")
+        return []
+    return ["-o", f"Dir::Etc::Preferences={path}"]
+
+
+# After leaving a beta the pin on Raye's archive names Stable's older
+# packages, and apt offers them. It then refuses the whole install ("Packages
+# were downgraded and -y was used without --allow-downgrades"), the normal
+# updates beside them included. Nothing goes back: these stay as they are
+# until the archive has something newer.
+_OLDER_NAMES = []
+OLDER_ROUNDS = 3        # keeping one can bring up another
+
+
+def is_older(p):
+    """An "update" to a version older than the installed one."""
+    return bool(p.get("from")) and version_newer(p["from"], p.get("to", ""))
+
+
+def simulate_updates():
+    """apt's own list of updates, without older versions: (rc, pending,
+    output, errors). The Store's apps are not held here: the look finds
+    their updates too. Asked anew each time, so what the archive has caught
+    up with is offered again."""
+    before = list(_OLDER_NAMES)
+    kept, pending = set(), []
+    for _ in range(OLDER_ROUNDS):
+        opts = preferences_opts("newer-here", pin_text(kept, dpkg_installed())) if kept else []
+        rc, out, err = run(["apt-get", "-s", *APT_OPTS, *opts, *upgrade_args()])
+        if rc != 0:
+            return rc, [], out, err
+        pending = parse_simulation(out)
+        older = {p["name"].split(":", 1)[0] for p in pending if is_older(p)}
+        if not older - kept:
+            break
+        kept |= older
+        _OLDER_NAMES[:] = sorted(kept)
+        write_holds()
+        _VERB.clear()           # worked out with the older ones in it
+    if sorted(kept) != before:
+        _OLDER_NAMES[:] = sorted(kept)
+        write_holds()
+        if kept:
+            log("raye-update: newer here than in the archive, kept: " + ", ".join(sorted(kept)[:12]))
+    return 0, [p for p in pending if not is_older(p)], out, ""
 
 
 def apt_opts():
@@ -2030,10 +2089,9 @@ def list_updates(on_percent=None, timeout=3600):
         # through because the simulation happens to answer
         return None, broken, err or out
     # without the Store's apps held: the look finds their updates too, for storeApps
-    rc, out, err = run(["apt-get", "-s", *APT_OPTS, *upgrade_args()])
+    rc, pending, out, err = simulate_updates()
     if rc != 0:
         return None, broken, err or out
-    pending = parse_simulation(out)
     if not configured and not pending and any_source_failed(text):
         # apt could not even say which repositories it has, so the count
         # above could not run: finding nothing may simply mean that nothing
@@ -2478,6 +2536,7 @@ def check(state, now=None, lists_timeout=3600, firmware=True, asked=False):
     owned = store_owned_names()
     state.storeApps = [_store_entry(p) for p in pending if is_store_app(p, owned)]
     pending = [p for p in pending if not is_store_app(p, owned)]
+    state.keptNewer = list(_OLDER_NAMES)
     hold_store_apps(state)
     firmware = list_firmware() if firmware else state.firmware
     key = settle(state, pending, firmware)
@@ -2585,6 +2644,7 @@ def newer_since_the_check(state, timeout=3600):
     if {(p["name"], p["to"]) for p in pending} == {(p["name"], p["to"]) for p in state.pending}:
         return False
     state.pending, state.count = pending, len(pending)
+    state.keptNewer = list(_OLDER_NAMES)
     state.readyId = ""
     settle(state, pending, state.firmware)
     state.kernelChange = any(p["kind"] == "kernel" for p in pending)
