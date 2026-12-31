@@ -75,7 +75,7 @@ def test_the_session_language_wins_over_the_formats(tmp_path):
 def test_every_notice_has_every_language():
     script = SCRIPT.read_text(encoding="utf-8")
     blocks = re.findall(r'^( *)case "\$lang" in\n(.*?)^\1esac$', script, re.M | re.S)
-    assert len(blocks) == 4
+    assert len(blocks) == 5
     for indent, block in blocks:
         parts = re.split(r"^%s    (\w\w|)\*\)" % indent, block, flags=re.M)
         arms = dict(zip(parts[1::2], parts[2::2]))

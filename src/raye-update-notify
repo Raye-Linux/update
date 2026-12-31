@@ -491,7 +491,7 @@ PY
 then
     # this notice is from before Raye 4.0 opened and spoke of other updates:
     # ask again, with its name
-    RAYE_NEWS_WAITED=1 RAYE_NEWS_SHOWN=/nonexistent exec sh "$0"
+    RAYE_NEWS_WAITED=1 RAYE_NEWS_SHOWN=/dev/null/none exec sh "$0"
 fi
 if [ "$answer" = restart ]; then
     # arm, then let Plasma end the session so apps can save their work;
