@@ -1423,6 +1423,7 @@ def simulate_updates():
 # own apt runs, worked out again at each check, never by a file in /etc.
 NEXT = "4.0"
 NEXT_ORIGIN = re.compile(r"^Raye:4(\.\d+)*/")
+NEXT_FINAL = "1.1.1.1"        # raye-release of the released 4.0; its betas have an older one
 NEXT_YEAR = 2027
 NEXT_END = 1798804800         # 2027-01-01 12:00 UTC: midnight has passed everywhere
 NEXT_GIVE_UP = 1799020800     # 2027-01-04 00:00 UTC: by the PC's own clock, when no server ever answers
@@ -1565,13 +1566,24 @@ def next_pins(names, installed):
 
 
 def next_applies():
-    """This PC runs Raye 3 or older and is not on Dev, where 4.0 is out."""
+    """This PC waits for Raye 4.0: it runs Raye 3 or older, or a beta of 4.0.
+    Not on Dev, where it is out."""
     try:
         with open(OS_RELEASE) as f:
             m = re.search(r'^VERSION_ID="?(\d+)', f.read(), re.M)
     except OSError:
         return False
-    return bool(m) and int(m.group(1)) < 4 and current_channel() != "dev"
+    if not m or current_channel() == "dev":
+        return False
+    return int(m.group(1)) < 4 or runs_next_beta()
+
+
+def runs_next_beta():
+    """A 4.0 from before its release, on a PC that takes the betas."""
+    if current_channel() not in ("beta", "public-beta"):
+        return False
+    mine = dpkg_installed().get("raye-release")
+    return mine is not None and version_newer(NEXT_FINAL, mine[0])
 
 
 def offers_next(state):
@@ -1719,8 +1731,9 @@ def next_held(state):
         return False
     if state.armed:
         # chosen before midnight: the restart installs what was shown then,
-        # and 4.0 only when it was in it
-        return not offers_next(state)
+        # and 4.0 only when it was in it. On a beta of 4.0 the list alone does
+        # not tell: its own updates come from an archive called 4.0 as well
+        return not offers_next(state) or (runs_next_beta() and state.releaseOpen != NEXT)
     if state.releaseOpen == NEXT:
         return False
     if next_downloading() or not next_gate()["open"]:

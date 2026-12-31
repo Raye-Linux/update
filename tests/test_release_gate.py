@@ -443,6 +443,46 @@ def test_who_waits(pc, tmp_path, version, channel, waits):
     assert ("raye-system" not in names(st)) is waits and "sudo" in names(st)
 
 
+def beta_pc(pc, monkeypatch, tmp_path, release="1.1.0.1", channel="resolute-beta"):
+    before = ru.dpkg_installed()
+    monkeypatch.setattr(ru, "dpkg_installed", lambda *a: {
+        **before, "raye-release": (release, "raye-base", release)})
+    (tmp_path / "os-release").write_text('VERSION_ID="4.0"\n')
+    (tmp_path / "no-insider.sources").write_text(f"Types: deb\nSuites: {channel}\n")
+
+
+@pytest.mark.parametrize("release,channel,waits", [
+    ("1.1.0.1", "resolute-beta", True), ("1.1.0.1", "resolute-public-beta", True),
+    ("1.1.0", "resolute-beta", True), ("1.1.0.1", "resolute-dev", False), ("1.1.0.1", "resolute", False),
+    ("1.1.1.1", "resolute-beta", False), ("1.1.2", "resolute-public-beta", False)])
+def test_a_beta_of_4_waits_for_the_release(pc, monkeypatch, tmp_path, release, channel, waits):
+    beta_pc(pc, monkeypatch, tmp_path, release, channel)
+    st = look(pc)
+    assert ("raye-system" not in names(st)) is waits and "sudo" in names(st)
+
+
+def test_a_beta_of_4_opens_at_midnight_with_the_name(pc, monkeypatch, tmp_path):
+    beta_pc(pc, monkeypatch, tmp_path)
+    prepared(pc)
+    pc.now, pc.up = utc(1, 0), pc.up + 8 * 3600
+    st = look(pc)
+    assert "raye-system" in names(st) and st.releaseOpen == "4.0"
+    row = [p for p in json.load(open(ru.STATE))["pending"] if p["name"] == "raye-system"][0]
+    assert row["to"] == "4.0" and row["version"] == "4.0"
+    assert ru.arm(ru.load(), "restart") == 0
+    ru.save(ru.load())
+    assert "raye-system" in names(look(pc))         # chosen now: it stays in
+
+
+def test_beta_updates_chosen_before_do_not_let_the_release_in(pc, monkeypatch, tmp_path):
+    # chosen with the older Raye Update: the set has beta packages, from an archive called 4.0
+    beta_pc(pc, monkeypatch, tmp_path)
+    own = {"name": "raye-files", "from": "1", "to": "2", "origin": "Raye:4.0/resolute-beta",
+           "kind": "system", "restart": True}
+    st = ru.State(phase="armed", armed="restart", pending=[own], count=1, readyId="x", needsRestart=True)
+    assert ru.offers_next(st) and ru.next_held(st)
+
+
 def test_a_raye_installed_in_part_opens_nothing(pc, monkeypatch):
     monkeypatch.setattr(ru, "split_raye_sources", lambda pending, installed=None: {"raye-base"} if any(
         ru.is_next(p) for p in pending) else set())
