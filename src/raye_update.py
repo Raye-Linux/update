@@ -350,7 +350,7 @@ def with_release_name(p):
     """A row as the file has it. Settings calls the whole set by the version
     of raye-system: for the step to 4.0 that is the name of the release, and
     the package's own version stands beside it."""
-    if p.get("name") != "raye-system" or not is_next(p) or not next_applies():
+    if not isinstance(p, dict) or p.get("name") != "raye-system" or not is_next(p) or not next_applies():
         return p
     release = p["origin"].split("/")[0].removeprefix("Raye:")
     return {**p, "to": release, "version": p.get("to", "")}

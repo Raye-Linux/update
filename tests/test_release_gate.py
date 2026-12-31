@@ -510,6 +510,13 @@ def test_nothing_is_left_on_a_pc_with_4(pc, tmp_path):
     assert not os.path.exists(ru.NEXT_DIR)
 
 
+def test_a_damaged_row_in_the_state_starts_afresh(paths):
+    os.makedirs(os.path.dirname(ru.STATE), exist_ok=True)
+    with open(ru.STATE, "w") as f:
+        json.dump({"version": 2, "pending": ["x"]}, f)
+    assert ru.load().pending == []
+
+
 def test_a_broken_list_in_the_state_is_ignored():
     for bad in (None, 3, [1, None], "x"):
         ru.hold_store_apps(ru.State(releaseHeld=bad))

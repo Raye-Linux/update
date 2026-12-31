@@ -275,3 +275,24 @@ echo '{{"version": 2, "phase": "armed"}}' > {tmp_path / "state.json"}""")
 def test_other_updates_do_not_wait(tmp_path, monkeypatch):
     monkeypatch.setenv("RAYE_NEWS_WAIT", "60")
     assert "Updates are ready" in run_notify(tmp_path, {**RELEASE, "pending": RELEASE["pending"][1:]})
+
+
+def test_an_old_notice_does_not_install_the_new_raye(tmp_path, monkeypatch):
+    # shown for other updates, answered after 4.0 opened: it asks again
+    monkeypatch.setenv("RAYE_NEWS_WAIT", "60")
+    (tmp_path / "after.json").write_text(json.dumps(RELEASE))
+    asked = tmp_path / "asked"
+    state = {**RELEASE, "pending": RELEASE["pending"][1:]}
+    (tmp_path / "bin").mkdir()
+    real = fake_tool
+
+    def tool(bin_dir, name, body):
+        if name == "notify-send":
+            body = (f'printf "%s\\n" "$@" >> {asked}\ncp {tmp_path}/after.json {tmp_path}/state.json\n'
+                    f'grep -q "Raye 4.0" {asked} && echo later || echo restart')
+        real(bin_dir, name, body)
+    monkeypatch.setitem(run_notify.__globals__, "fake_tool", tool)
+    run_notify(tmp_path, state)
+    text = asked.read_text()
+    assert text.index("Updates are ready") < text.index("Raye 4.0 is ready to install")
+    assert run_notify.calls == []
