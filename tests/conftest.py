@@ -38,8 +38,7 @@ def quiet_check(monkeypatch, tmp_path):
     monkeypatch.setattr(ru, "_HELD_NAMES", [])
     monkeypatch.setattr(ru, "ASK_RESTART", False)
     # a PC that has 4.0: nothing waits for midnight, no server is asked
-    (tmp_path / "os-release").write_text('VERSION_ID="4.0"\n')
-    monkeypatch.setattr(ru, "OS_RELEASE", str(tmp_path / "os-release"))
+    monkeypatch.setattr(ru, "OS_RELEASE", os.path.join(FIXTURES, "os-release-4.0"))
     monkeypatch.setattr(ru, "INSIDER_SOURCE", str(tmp_path / "no-insider.sources"))
     monkeypatch.setattr(ru, "NEXT_DIR", str(tmp_path / "release"))
     monkeypatch.setattr(ru, "_NEXT_NAMES", [])

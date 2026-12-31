@@ -48,6 +48,7 @@ def pc(monkeypatch, paths, tmp_path):
     pc.calls = []
     pc.zone("Europe/Paris")
     (tmp_path / "os-release").write_text('NAME="Raye Linux"\nVERSION_ID="3.9"\n')
+    monkeypatch.setattr(ru, "OS_RELEASE", str(tmp_path / "os-release"))
     archives = tmp_path / "archives"
     archives.mkdir()
     pc.archives = archives
@@ -206,7 +207,7 @@ def test_before_midnight_only_ubuntus_updates_are_offered(pc):
     st = look(pc)
     assert names(st) == ["sudo"] and st.releaseHeld == ["raye-firmware", "raye-system"]
     assert st.phase == "ready" and st.releaseOpen == ""
-    pins = open(os.path.join(ru.PINS_DIR, "store-apps")).read()
+    pins = open(os.path.join(ru.PINS_DIR, f"store-apps-{os.getpid()}")).read()
     assert "Package: raye-system\nPin: version 3.9\nPin-Priority: 1002\n" in pins
     assert "Package: raye-firmware\nPin: version *\nPin-Priority: -1\n" in pins
 
@@ -232,12 +233,12 @@ def test_it_downloads_into_its_own_folder_without_a_word(pc):
     assert info == {"release": "4.0", "ready": True, "open": False, "opensAt": utc(31, 23), "clockOffset": 0}
 
 
-def test_the_download_leaves_the_holds_of_other_runs_alone(pc):
-    look(pc)
-    before = open(os.path.join(ru.PINS_DIR, "store-apps")).read()
-    pc.missing = 1000
-    ru.prepare_next()
-    assert open(os.path.join(ru.PINS_DIR, "store-apps")).read() == before
+def test_the_download_takes_no_lock_from_others(pc):
+    prepared(pc)
+    download = [c for c in pc.calls if "-d" in c and f"Dir::Cache::archives={ru.NEXT_DIR}/" in c]
+    assert len(download) == 1 and "Debug::NoLocking=true" in download[0]
+    assert not any("Debug::NoLocking=true" in c for c in pc.calls if c is not download[0])
+    assert not any("store-apps" in o for o in download[0])
 
 
 def test_a_metered_network_and_a_full_disk_wait(pc):
@@ -347,9 +348,35 @@ def test_who_waits(pc, tmp_path, version, channel, waits):
     assert ("raye-system" not in names(st)) is waits and "sudo" in names(st)
 
 
-def test_a_raye_installed_in_part_is_finished_first(pc, monkeypatch):
-    monkeypatch.setattr(ru, "split_raye_sources", lambda pending, installed=None: {"raye-base"})
-    assert "raye-system" in names(look(pc))
+def test_a_raye_installed_in_part_opens_nothing(pc, monkeypatch):
+    monkeypatch.setattr(ru, "split_raye_sources", lambda pending, installed=None: {"raye-base"} if any(
+        ru.is_next(p) for p in pending) else set())
+    st = look(pc)
+    assert names(st) == ["sudo"] and st.armed is None
+
+
+def test_a_list_from_an_older_raye_update_cannot_be_chosen_early(pc):
+    old = [{"name": "raye-system", "from": "3.9", "to": "4.0", "origin": "Raye:4.0/resolute", "kind": "system"}]
+    st = ru.State(phase="ready", readyId="x", pending=old, count=1)
+    assert ru.arm(st, "restart") == 3 and st.armed is None
+    pc.now, pc.up = utc(31, 23), pc.up + 6 * 3600
+    assert ru.arm(st, "restart") == 0
+
+
+def test_a_restart_chosen_while_it_opens_installs_what_was_on_the_screen(pc, monkeypatch):
+    prepared(pc)
+    pc.now, pc.up = utc(1, 0), pc.up + 8 * 3600
+    real = ru.list_updates
+
+    def pressed(*a, **k):
+        st = ru.load()
+        assert ru.arm(st, "restart") == 0
+        ru.save(st)
+        return real(*a, **k)
+    monkeypatch.setattr(ru, "list_updates", pressed)
+    st = look(pc)
+    assert st.phase == "armed" and names(st) == ["sudo"]
+    assert st.releaseHeld == ["raye-firmware", "raye-system"]
 
 
 # --- when it looks again --------------------------------------------------------------

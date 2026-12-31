@@ -69,5 +69,7 @@
   "bytesPerSecond": 4194304,
   "secondsLeft": 12,
   "storeApps": [],
-  "keptNewer": []
+  "keptNewer": [],
+  "releaseHeld": [],
+  "releaseOpen": ""
 }

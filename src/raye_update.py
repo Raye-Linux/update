@@ -40,6 +40,7 @@ The state lives in /var/lib/raye-update/state.json, readable by everyone.
 docs/state.md describes every key.
 """
 
+import atexit
 import contextlib
 import hashlib
 import fcntl
@@ -1293,7 +1294,22 @@ def hold_store_apps(state):
 
 def write_holds():
     """The preferences file every apt run of ours reads (apt_opts)."""
-    _HELD[:] = preferences_opts("store-apps", hold_text())
+    # a file per process: a check works 4.0 out anew while another command
+    # still holds it
+    name = f"store-apps-{os.getpid()}"
+    _HELD[:] = preferences_opts(name, hold_text())
+    if name not in _OWN_PINS:
+        _OWN_PINS.append(name)
+        atexit.register(drop_own_pins, os.getpid())
+
+
+_OWN_PINS = []
+
+
+def drop_own_pins(pid):
+    if pid == os.getpid():
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(PINS_DIR, f"store-apps-{pid}"))
 
 
 def preferences_opts(name, text):
@@ -1343,20 +1359,21 @@ def simulate_updates():
         _NEXT_NAMES.clear()
         write_holds()
         _VERB.clear()
+    own = os.path.join(PINS_DIR, f"newer-here-{os.getpid()}")
     for _ in range(HOLD_ROUNDS):
         installed = dpkg_installed() if kept or held else {}
-        opts = preferences_opts("newer-here", pin_text(kept - held, installed)
+        opts = preferences_opts(f"newer-here-{os.getpid()}", pin_text(kept - held, installed)
                                 + pin_text(held, installed, 1002, missing=True)) if kept or held else []
         rc, out, err = run(["apt-get", "-s", *APT_OPTS, *opts, *upgrade_args()])
         if rc != 0:
             return rc, [], out, err
+        with contextlib.suppress(OSError):
+            os.unlink(own)
         pending = parse_simulation(out)
         older = {p["name"].split(":", 1)[0] for p in pending if is_older(p)}
         coming = {p["name"].split(":", 1)[0] for p in pending if is_next(p)}
         if coming and wait is None:
-            # a Raye installed in part is finished first: its sign-in screen
-            # depends on it
-            wait = next_held(_NEXT_FOR[0] or load()) and not split_raye_sources(pending)
+            wait = next_held(_NEXT_FOR[0] or load())
         if not wait:
             coming = set()
         if not (older - kept or coming - held):
@@ -1393,6 +1410,9 @@ NEXT_DIR = "/var/cache/raye-update/release"
 NEXT_READY = "/run/raye-update/ready-release"       # for the New Year greeting: "4.0"
 NEXT_INFO = "/run/raye-update/release.json"         # and what it needs for its countdown
 NEXT_CLOCK = "/run/raye-update/release-clock.json"
+# this download installs nothing and has a folder and a lock of its own: with
+# dpkg's lock, the Store and everybody else would wait for all of it
+NEXT_NO_LOCK = ["-o", "Debug::NoLocking=true"]
 NEXT_LOOK = 3600              # until it is downloaded: a look about every hour
 NEXT_OFFLINE_LOOK = 300       # downloaded, no server answered yet
 NEXT_OPENED = "/run/raye-update/release-opening"    # the opening was started once since the start
@@ -1595,6 +1615,16 @@ def next_listed():
     return False
 
 
+def keep_what_was_chosen(state, pending):
+    """Restart now, pressed while this very check opens 4.0: the restart
+    installs what was on the screen, 4.0 comes with the next check."""
+    coming = sorted({p["name"].split(":", 1)[0] for p in pending if is_next(p)})
+    if not coming or state.armed or offers_next(state) or not next_applies() or not load().armed:
+        return pending
+    state.releaseHeld, state.releaseOpen = coming, ""
+    return [p for p in pending if not is_next(p)]
+
+
 def next_debs():
     return glob.glob(os.path.join(NEXT_DIR, "*.deb"))
 
@@ -1658,7 +1688,8 @@ def download_next():
             elif free is not None and free < missing + SPARE_BYTES:
                 log(f"raye-update: no room to download Raye {NEXT}: {missing} bytes needed, {free} free")
             else:
-                rc, out, err = run(["apt-get", *apt_opts(), "-y", "-d", *upgrade_args()], timeout=None)
+                rc, out, err = run(["apt-get", *apt_opts(), *NEXT_NO_LOCK, "-y", "-d", *upgrade_args()],
+                                   timeout=None)
                 if rc != 0:
                     log(f"raye-update: Raye {NEXT} did not download whole: {(out + err)[-300:]}")
                 missing = next_missing()
@@ -1741,7 +1772,9 @@ def prepare_next():
 def start_prepare_next():
     """After a look: the download has a unit of its own, so that "Check for
     updates" never waits for it."""
-    if next_applies() and os.path.isdir(SYSTEMD_RUN_DIR):
+    if not next_applies():
+        shutil.rmtree(NEXT_DIR, ignore_errors=True)
+    elif os.path.isdir(SYSTEMD_RUN_DIR):
         run(["systemctl", "start", "--no-block", "raye-update-release.service"], timeout=60)
 
 
@@ -2908,13 +2941,14 @@ def check(state, now=None, lists_timeout=3600, firmware=True, asked=False, refre
         state.checkPercent = pct
         save_run(state)
     _refresh_insider_source()
+    how = {} if refresh else {"refresh": False}
     try:
-        pending, broken, err = list_updates(show if CHECK_PROGRESS else None, lists_timeout, refresh)
+        pending, broken, err = list_updates(show if CHECK_PROGRESS else None, lists_timeout, **how)
         waited = 0
         while asked and pending is None and is_lock_error(err) and waited < ASKED_LOCK_WAIT:
             nap(ASKED_LOCK_NAP)
             waited += ASKED_LOCK_NAP
-            pending, broken, err = list_updates(show if CHECK_PROGRESS else None, lists_timeout, refresh)
+            pending, broken, err = list_updates(show if CHECK_PROGRESS else None, lists_timeout, **how)
     finally:
         state.checkPercent = 0
     if pending is None and not is_lock_error(err) and dpkg_half_configured():
@@ -2941,6 +2975,7 @@ def check(state, now=None, lists_timeout=3600, firmware=True, asked=False, refre
     state.storeApps = [_store_entry(p) for p in pending if is_store_app(p, owned)]
     pending = [p for p in pending if not is_store_app(p, owned)]
     state.keptNewer, state.releaseHeld = list(_OLDER_NAMES), list(_NEXT_NAMES)
+    pending = keep_what_was_chosen(state, pending)
     hold_store_apps(state)
     firmware = list_firmware() if firmware else state.firmware
     key = settle(state, pending, firmware)
@@ -4043,6 +4078,8 @@ def arm(state, then, at=0, now=None, link=None, target=None):
     # the disk: refused here, the PC restarted without installing it
     if not state.readyId or not (state.phase in ("ready", "armed", "paused", "checking", "waiting") or in_use):
         return 3
+    if offers_next(state) and next_held(state):
+        return 3                    # a list from before Raye Update knew of midnight
     if offline_owner(link, target) == "other":
         return 4
     os.makedirs(os.path.dirname(target), exist_ok=True)
