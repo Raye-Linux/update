@@ -11,7 +11,7 @@ Package: raye-update
 Architecture: any
 Depends: python3, apt, network-manager, libnotify-bin, polkitd, pkexec,
          libglib2.0-bin, ${shlibs:Depends}, ${misc:Depends}
-Recommends: fwupd, plymouth
+Recommends: fwupd, plymouth, raye-new-year
 Description: Raye Linux system updates
  Looks for system and firmware updates in the background and downloads
  them, waiting while on a low battery, a metered connection or during a

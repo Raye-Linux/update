@@ -3,6 +3,7 @@ raye-update (3.1.1.3) resolute; urgency=medium
   * When Raye 4.0 opens, the notice and the Raye Update page call it Raye 4.0.
   * The notice waits four minutes and stays away when the New Year window has
     told it already.
+  * The New Year countdown comes with Raye Update, also on a PC with 4.0.
 
  -- techoraye <techoraye@users.noreply.github.com>  Thu, 31 Dec 2026 12:50:00 +0000
 
