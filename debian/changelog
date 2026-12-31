@@ -1,4 +1,4 @@
-raye-update (3.1.1.1) raye; urgency=medium
+raye-update (3.1.1.1) resolute; urgency=medium
 
   * Raye 4.0 downloads by itself on a PC with Raye 3 and opens on 1 January
     at midnight where the person lives. Until then nothing of it installs,
