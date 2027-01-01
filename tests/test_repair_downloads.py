@@ -208,3 +208,21 @@ def test_a_raye_update_that_needs_more_is_not_half_installed(rescue, depends):
 
 def test_one_of_two_alternatives_is_enough(rescue):
     assert rescue(RescueApt("missing-one | python3"))[0] is True
+
+
+def test_a_package_cut_while_unpacking_whose_file_cannot_come(stuck, monkeypatch):
+    apt = stuck()
+
+    def run(cmd, timeout=3600):
+        c = [a for a in cmd if a not in ru.DISK_FAIR]
+        if c[0] == "dpkg-query":
+            return 0, f"{MODULE} reinstreq\n", ""
+        if "--reinstall" in c:
+            return (0, PLAN, "") if "-s" in c else (100, "", AWAY)
+        if c[0] == "apt-get" and "-f" in c:
+            return (0, "", "") if "-s" in c else (100, "", "")
+        return apt.run(cmd, timeout)
+    monkeypatch.setattr(ru, "run", run)
+    st = ru.State()
+    assert ru.heal(st) is False
+    assert st.error["code"] == "no-internet"

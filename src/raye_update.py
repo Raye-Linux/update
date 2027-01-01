@@ -3814,19 +3814,22 @@ def heal(state):
             return _busy_now(state, phase)
         log(f"raye-update: dpkg --configure -a: {(out + err)[-400:]}")
     said = (out or "") + (err or "")
-    said += reinstall_cut(REPAIR_NET)
+    last = reinstall_cut(REPAIR_NET)
+    not_fetched = bool(_NOT_FETCHED.search(last))
+    said += last
     plan, sim = _left_to_fix()
     hit = protected_removed(sim)
     if hit:
         log(f"raye-update: the repair would remove {hit}, it is not done: {sim[-400:]}")
         set_error(state, "repair-failed", f"repairing would remove {hit}")
         return False
-    not_fetched = False
     if plan:
         drop_damaged(sim)
-        last, not_fetched = _fix_install()
-        said += last
-        sim = last + sim
+        fixed, away = _fix_install()
+        if away or not not_fetched:
+            last, not_fetched = fixed, away
+        said += fixed
+        sim = fixed + sim
     if dpkg_needs_repair():
         if dpkg_busy() or is_lock_error(sim):
             return _busy_now(state, phase)
