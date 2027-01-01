@@ -3826,14 +3826,16 @@ def heal(state):
     if plan:
         drop_damaged(sim)
         fixed, away = _fix_install()
-        if away or not not_fetched:
-            last, not_fetched = fixed, away
+        last, not_fetched = fixed, away
         said += fixed
         sim = fixed + sim
         if cut_packages():
             # apt installs a cut package again only once the others have
             # what they depend on
-            said += reinstall_cut(REPAIR_NET)
+            again = reinstall_cut(REPAIR_NET)
+            said += again
+            if _NOT_FETCHED.search(again):
+                last, not_fetched = again, True
             run([*DISK_FAIR, "dpkg", "--configure", "-a",
                  "--force-confdef", "--force-confold"], timeout=None)
     if dpkg_needs_repair():
@@ -3912,7 +3914,10 @@ def _install_myself_alone(candidate):
     Raye Update that can finish it. dpkg takes this one file, which apt
     downloaded and checked, without forcing anything."""
     shutil.rmtree(RESCUE_DIR, ignore_errors=True)
-    os.makedirs(RESCUE_DIR, mode=0o755)
+    try:
+        os.makedirs(RESCUE_DIR, mode=0o755)
+    except OSError as e:
+        return str(e)
     try:
         # apt-get download writes where it is started
         rc, out, err = run(["env", "-C", RESCUE_DIR, "apt-get", *apt_opts(), *REPAIR_NET,

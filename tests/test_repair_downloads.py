@@ -255,3 +255,36 @@ def test_a_cut_package_apt_could_only_install_after_the_rest(stuck, monkeypatch)
     monkeypatch.setattr(ru, "run", run)
     st = ru.State()
     assert ru.heal(st) is True and st.error is None
+
+
+@pytest.mark.parametrize("second, fix, code", [
+    ("E: Unmet dependencies.\n", (0, ""), "no-internet"),       # only the second try to install it asks the server
+    (AWAY, (100, REFUSED), "repair-failed"),                     # the server came back, a package fails
+])
+def test_the_reason_is_the_one_of_the_last_try(stuck, monkeypatch, second, fix, code):
+    apt = stuck()
+    tries = [second, AWAY if code == "no-internet" else ""]
+
+    def run(cmd, timeout=3600):
+        c = [a for a in cmd if a not in ru.DISK_FAIR]
+        if c[0] == "dpkg-query":
+            return 0, f"{MODULE} reinstreq\n", ""
+        if "--reinstall" in c:
+            if "-s" in c:
+                return 0, "", ""
+            said = tries.pop(0)
+            return (100, "", said) if said else (0, "", "")
+        if c[0] == "apt-get" and "-f" in c and "-s" not in c:
+            return fix[0], "", fix[1]
+        return apt.run(cmd, timeout)
+    monkeypatch.setattr(ru, "run", run)
+    st = ru.State()
+    assert ru.heal(st) is False
+    assert st.error["code"] == code
+
+
+def test_a_rescue_without_room_for_its_folder_ends_quietly(rescue, monkeypatch):
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(ru.os, "makedirs", full)
+    assert rescue(RescueApt()) == (False, [])
