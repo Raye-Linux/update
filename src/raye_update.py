@@ -172,6 +172,11 @@ PHASING = ["-o", "APT::Get::Never-Include-Phased-Updates=true"]
 APT_OPTS = ["-q", "-o", "DPkg::Lock::Timeout=120",
             "-o", "Dpkg::Options::=--force-confdef",
             "-o", "Dpkg::Options::=--force-confold", *PHASING]
+# a repair has nothing else to go on with: it gives a slow server longer than
+# apt's 30 seconds, and asks again after these seconds when none answered
+REPAIR_NET = ["-o", "Acquire::Retries=8", "-o", "Acquire::http::Timeout=60",
+              "-o", "Acquire::https::Timeout=60"]
+REPAIR_WAITS = (10, 30)
 # installs only take what is downloaded: a package that turned up since, or
 # whose file is missing, waits for the next round instead of failing them
 FROM_CACHE = ["--no-download", "--fix-missing"]
@@ -1428,6 +1433,8 @@ NEXT_YEAR = 2027
 NEXT_END = 1798804800         # 2027-01-01 12:00 UTC: midnight has passed everywhere
 NEXT_GIVE_UP = 1799020800     # 2027-01-04 00:00 UTC: by the PC's own clock, when no server ever answers
 NEXT_DIR = "/var/cache/raye-update/release"
+# a newer Raye Update that comes in on its own while apt refuses (rescue_myself)
+RESCUE_DIR = "/var/cache/raye-update/rescue"
 NEXT_READY = "/run/raye-update/ready-release"       # for the New Year greeting: "4.0"
 NEXT_INFO = "/run/raye-update/release.json"         # and what it needs for its countdown
 NEXT_CLOCK = "/run/raye-update/release-clock.json"
@@ -3697,6 +3704,46 @@ def cut_packages():
                   if line.split()[1:] == ["reinstreq"])
 
 
+_PLANNED = re.compile(r"^Inst (\S+) (?:\[[^\]]*\] )?\((\S+) .*\[(\w+)\]\)", re.M)
+_NOT_FETCHED = re.compile(r"^E: (?:Failed to fetch|Unable to fetch some archives)", re.M)
+
+
+def planned_files(plan):
+    """[(package, version, name of its file in the download folder)] of what
+    an `apt-get -s` output installs."""
+    return [(name, version, f"{name.split(':', 1)[0]}_{version.replace(':', '%3a')}_{arch}.deb")
+            for name, version, arch in _PLANNED.findall(plan or "")]
+
+
+def _sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def drop_damaged(plan):
+    """Delete the downloaded files of this plan that are not what the
+    archive's signed lists say, and return their names. apt looks only at the
+    size of a file it has: one damaged at its full size (the power went while
+    it was written) fails at every try. A file with no known sum stays."""
+    dropped = []
+    for name, version, file in planned_files(plan):
+        path = os.path.join(ARCHIVES, file)
+        if not os.path.isfile(path):
+            continue
+        _rc, out, _ = run(["apt-cache", "show", f"{name}={version}"], timeout=120)
+        sums = re.findall(r"^SHA256: ([0-9a-f]{64})$", out or "", re.M)
+        try:
+            if not sums or _sha256(path) in sums:
+                continue
+            os.unlink(path)
+        except OSError as e:
+            log(f"raye-update: {file} could not be checked: {e}")
+            continue
+        log(f"raye-update: {file} was damaged, it is downloaded again")
+        dropped.append(file)
+    return dropped
+
+
 def reinstall_cut(opts=(), held=()):
     """Install the packages dpkg was cut short on again. apt's -f install
     only asks dpkg to configure them, which it refuses for ever. Returns
@@ -3711,6 +3758,7 @@ def reinstall_cut(opts=(), held=()):
         log(f"raye-update: {', '.join(names)} cannot be installed again: "
             f"{'it would remove ' + hit if hit else ((sim or '') + (err or ''))[-400:]}")
         return (sim or "") + (err or "")
+    drop_damaged(sim)
     log(f"raye-update: cut short while unpacking, installed again: {', '.join(names)}")
     # naming a package marks it as chosen by the person
     auto = [n for n in run(["apt-mark", "showauto", *names], timeout=120)[1].split() if n in names]
@@ -3721,6 +3769,26 @@ def reinstall_cut(opts=(), held=()):
         return ""
     log(f"raye-update: installing again failed: {((out or '') + (err or ''))[-400:]}")
     return (out or "") + (err or "")
+
+
+def _fix_install():
+    """apt's -f install: (what it said, True when a file could not be
+    downloaded). Only a download is tried again, after a wait."""
+    for wait in (*REPAIR_WAITS, None):
+        rc, out, err = run([*DISK_FAIR, "apt-get", *apt_opts(), *REPAIR_NET,
+                            "-y", "-f", "install"], timeout=None)
+        text = (out or "") + (err or "")
+        if rc == 0:
+            return text, False
+        log(f"raye-update: apt-get -f install: {text[-400:]}")
+        if not _NOT_FETCHED.search(text):
+            break
+        if wait is None:
+            return text, True
+        time.sleep(wait)
+    run([*DISK_FAIR, "dpkg", "--configure", "-a",
+         "--force-confdef", "--force-confold"], timeout=None)
+    return text, False
 
 
 def heal(state):
@@ -3746,24 +3814,19 @@ def heal(state):
             return _busy_now(state, phase)
         log(f"raye-update: dpkg --configure -a: {(out + err)[-400:]}")
     said = (out or "") + (err or "")
-    said += reinstall_cut(["-o", "Acquire::Retries=8"])
+    said += reinstall_cut(REPAIR_NET)
     plan, sim = _left_to_fix()
     hit = protected_removed(sim)
     if hit:
         log(f"raye-update: the repair would remove {hit}, it is not done: {sim[-400:]}")
         set_error(state, "repair-failed", f"repairing would remove {hit}")
         return False
+    not_fetched = False
     if plan:
-        # what the repair downloads (a package an install never got) is tried
-        # again when a server resets the connection half way
-        rc, out, err = run([*DISK_FAIR, "apt-get", *apt_opts(), "-o", "Acquire::Retries=8",
-                            "-y", "-f", "install"], timeout=None)
-        if rc != 0:
-            log(f"raye-update: apt-get -f install: {(out + err)[-400:]}")
-            run([*DISK_FAIR, "dpkg", "--configure", "-a",
-                 "--force-confdef", "--force-confold"], timeout=None)
-        said += (out or "") + (err or "")
-        sim = (out or "") + (err or "") + sim
+        drop_damaged(sim)
+        last, not_fetched = _fix_install()
+        said += last
+        sim = last + sim
     if dpkg_needs_repair():
         if dpkg_busy() or is_lock_error(sim):
             return _busy_now(state, phase)
@@ -3774,6 +3837,12 @@ def heal(state):
             set_error(state, full, _NO_ROOM.search(said).group(0).strip())
             return False
         name = failing_package(sim) or failing_package(run(["dpkg", "--audit"], timeout=600)[1])
+        if not_fetched:
+            # nothing is wrong with the package: its file did not come
+            code = "no-internet" if classify_error(last) == "no-internet" else "server"
+            log(f"raye-update: the repair could not download {name or 'a package'} ({code})")
+            set_error(state, code, name)
+            return False
         log(f"raye-update: the interrupted update could not be repaired ({name or 'no package named'})")
         set_error(state, "repair-failed", name or sim[-300:])
         return False
@@ -3811,6 +3880,46 @@ def _policy_versions(name):
     return norm.get("Installed", ""), norm.get("Candidate", "")
 
 
+def _needs_met(deb):
+    """True when everything a package file depends on is installed. Asked
+    before dpkg takes it alone: dpkg would leave it half installed. What
+    only another package provides counts as missing."""
+    _rc, out, _ = run(["dpkg-deb", "-f", deb, "Pre-Depends", "Depends"], timeout=120)
+    fields = re.findall(r"^(?:Pre-)?Depends: *(.*)$", out or "", re.M)
+    groups = [g.strip() for f in fields for g in f.split(",") if g.strip()]
+
+    def met(one):
+        m = re.match(r"\s*([^\s:(]+)(?::\w+)?\s*(?:\(\s*([<>=]+)\s*([^)\s]+)\s*\))?", one)
+        rc, row, _ = run(["dpkg-query", "-W", "-f=${db:Status-Abbrev} ${Version}\n", m.group(1)], timeout=120)
+        have = [line.split()[-1] for line in (row or "").splitlines() if line[1:2] == "i"] if rc == 0 else []
+        return any(not m.group(2) or
+                   run(["dpkg", "--compare-versions", v, m.group(2), m.group(3)], timeout=60)[0] == 0
+                   for v in have)
+    return bool(groups) and all(any(met(one) for one in g.split("|")) for g in groups)
+
+
+def _install_myself_alone(candidate):
+    """apt installs nothing while another package is half done, not even the
+    Raye Update that can finish it. dpkg takes this one file, which apt
+    downloaded and checked, without forcing anything."""
+    shutil.rmtree(RESCUE_DIR, ignore_errors=True)
+    os.makedirs(RESCUE_DIR, mode=0o755)
+    try:
+        # apt-get download writes where it is started
+        rc, out, err = run(["env", "-C", RESCUE_DIR, "apt-get", *apt_opts(), *REPAIR_NET,
+                            "download", f"raye-update={candidate}"], timeout=None)
+        files = glob.glob(os.path.join(RESCUE_DIR, "raye-update_*.deb"))
+        if rc != 0 or len(files) != 1:
+            return (out or "") + (err or "")
+        if not _needs_met(files[0]):
+            return "it needs a package that is not installed"
+        rc, out, err = run([*DISK_FAIR, "dpkg", "-i", "--force-confdef", "--force-confold",
+                            files[0]], timeout=None)
+        return (out or "") + (err or "")
+    finally:
+        shutil.rmtree(RESCUE_DIR, ignore_errors=True)
+
+
 def rescue_myself(argv=None, execve=None):
     """A repair that cannot finish (a package whose script fails each time)
     must not keep back the Raye Update that knows how to fix it: a newer one
@@ -3825,6 +3934,9 @@ def rescue_myself(argv=None, execve=None):
     log(f"raye-update: the repair failed, Raye Update {candidate} installs first")
     rc, out, err = run([*DISK_FAIR, "apt-get", *apt_opts(), "-y", "install", "--only-upgrade",
                         "raye-update"], timeout=None)
+    if _policy_versions("raye-update")[0] != candidate:
+        err = _install_myself_alone(candidate)
+        out = ""
     if _policy_versions("raye-update")[0] != candidate:
         log(f"raye-update: Raye Update {candidate} could not install: {((out or '') + (err or ''))[-400:]}")
         return False

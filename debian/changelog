@@ -1,3 +1,13 @@
+raye-update (3.1.1.5) resolute; urgency=medium
+
+  * An interrupted update whose download was damaged on the disk is repaired:
+    the file is checked against the signed lists and downloaded again.
+  * A repair waits longer for the update server and asks it again. When the
+    server cannot be reached, Settings says so and no longer names a package.
+  * A newer Raye Update also installs while another package is half done.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Fri, 01 Jan 2027 08:45:00 +0000
+
 raye-update (3.1.1.4) resolute; urgency=medium
 
   * A PC with a beta of Raye 4.0 also gets the released 4.0 at midnight where
