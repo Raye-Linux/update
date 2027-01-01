@@ -3830,6 +3830,12 @@ def heal(state):
             last, not_fetched = fixed, away
         said += fixed
         sim = fixed + sim
+        if cut_packages():
+            # apt installs a cut package again only once the others have
+            # what they depend on
+            said += reinstall_cut(REPAIR_NET)
+            run([*DISK_FAIR, "dpkg", "--configure", "-a",
+                 "--force-confdef", "--force-confold"], timeout=None)
     if dpkg_needs_repair():
         if dpkg_busy() or is_lock_error(sim):
             return _busy_now(state, phase)

@@ -226,3 +226,32 @@ def test_a_package_cut_while_unpacking_whose_file_cannot_come(stuck, monkeypatch
     st = ru.State()
     assert ru.heal(st) is False
     assert st.error["code"] == "no-internet"
+
+
+def test_a_cut_package_apt_could_only_install_after_the_rest(stuck, monkeypatch):
+    """apt refuses to install the cut package again while others miss their
+    dependencies; -f install brings those in, and then it can."""
+    apt = stuck()
+    now = {"rest": False, "cut": True}
+
+    def run(cmd, timeout=3600):
+        c = [a for a in cmd if a not in ru.DISK_FAIR]
+        apt.calls.append(c)
+        if c[0] == "dpkg-query":
+            return 0, f"{MODULE} reinstreq\n" if now["cut"] else "", ""
+        if c[:2] == ["dpkg", "--audit"]:
+            return 0, "half\n" if now["cut"] else "", ""
+        if "--reinstall" in c:
+            if not now["rest"]:
+                return 100, "", "E: Unmet dependencies.\n"
+            now["cut"] = now["cut"] and "-s" in c
+            return 0, "", ""
+        if c[0] == "apt-get" and "-f" in c:
+            if "-s" in c:
+                return 0, "" if now["rest"] else PLAN, ""
+            now["rest"] = True
+            return 100, "", f"dpkg: error processing package {MODULE} (--configure):\n"
+        return 0, "", ""
+    monkeypatch.setattr(ru, "run", run)
+    st = ru.State()
+    assert ru.heal(st) is True and st.error is None
