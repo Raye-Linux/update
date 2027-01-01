@@ -174,7 +174,7 @@ APT_OPTS = ["-q", "-o", "DPkg::Lock::Timeout=120",
             "-o", "Dpkg::Options::=--force-confold", *PHASING]
 # a repair has nothing else to go on with: it gives a slow server longer than
 # apt's 30 seconds, and asks again after these seconds when none answered
-REPAIR_NET = ["-o", "Acquire::Retries=8", "-o", "Acquire::http::Timeout=60",
+REPAIR_NET = ["-o", "Acquire::Retries=3", "-o", "Acquire::http::Timeout=60",
               "-o", "Acquire::https::Timeout=60"]
 REPAIR_WAITS = (10, 30)
 # installs only take what is downloaded: a package that turned up since, or
