@@ -46,6 +46,7 @@ import hashlib
 import fcntl
 import fnmatch
 import glob
+import itertools
 import json
 import os
 import re
@@ -125,6 +126,8 @@ PINS_DIR = "/run/raye-update"
 CHECK_ASKED = "/run/raye-update/check-asked"
 # how long a person's check waits for an apt lock another install holds
 ASKED_LOCK_WAIT = 600
+# a failed repair runs again for a press that came in meanwhile, this often
+ASKED_TRIES = 3
 ASKED_LOCK_NAP = 10
 LIVE_LOCK = "/run/raye-update/live.lock"
 BOOT_DIR = "/boot"
@@ -177,6 +180,24 @@ APT_OPTS = ["-q", "-o", "DPkg::Lock::Timeout=120",
 REPAIR_NET = ["-o", "Acquire::Retries=3", "-o", "Acquire::http::Timeout=60",
               "-o", "Acquire::https::Timeout=60"]
 REPAIR_WAITS = (10, 30)
+# The servers of apt's mirror lists are asked first whether they answer, and
+# apt passes the silent ones over (off in the tests). Left to itself it waits
+# for a silent server again at each file, a minute each time.
+ASK_SERVERS = True
+MIRROR_LISTS = "/etc/apt/mirrors"
+# the lists Raye's sources read, and how many servers of each are asked
+MIRROR_FILES = ("raye.list", "ubuntu-nearby.list", "ubuntu-security-nearby.list")
+ASKED_PER_LIST = 2
+ASKED_ADDRESSES = 4
+# seconds a server has to say a first word; longer when no other server of
+# its list answered; how long the answer is good for
+ANSWER_WAIT = 10
+ANSWER_WAIT_ALONE = 30
+ANSWER_KEPT = 300
+# a proxy nobody runs (only root could open this port): apt is refused at
+# once and takes the next server of the list
+NOBODY = "http://127.0.0.1:9"
+NO_PAUSE = ["-o", "Acquire::Retries::Delay=false"]
 # installs only take what is downloaded: a package that turned up since, or
 # whose file is missing, waits for the next round instead of failing them
 FROM_CACHE = ["--no-download", "--fix-missing"]
@@ -765,6 +786,9 @@ def classify_error(text):
     t = text or ""
     if _NO_ROOM.search(t):
         return "no-space"
+    if "127.0.0.1:9 " in t:
+        # a silent server passed over (net_opts): apt names NOBODY, not it
+        return "server" if _QUIET[2] else "no-internet"
     if re.search(r"Temporary failure resolving|Could not resolve|Network is unreachable|"
                  r"Could not connect|Connection timed out|No route to host", t):
         return "no-internet"
@@ -1232,12 +1256,7 @@ def channel_command(args):
     if args[2:] != ["--no-check"]:
         # a new channel is a new set of updates: look for them now, as a
         # person asked (check-now)
-        try:
-            os.makedirs(os.path.dirname(CHECK_ASKED), exist_ok=True)
-            with open(CHECK_ASKED, "w") as f:
-                f.write(f"{time.time():.0f}\n")
-        except OSError:
-            pass
+        put_check_asked()
         run(["systemctl", "start", "--no-block", "raye-update.service"], timeout=60)
     return 0
 
@@ -1836,7 +1855,7 @@ def download_next():
             elif free is not None and free < missing + SPARE_BYTES:
                 log(f"raye-update: no room to download Raye {NEXT}: {missing} bytes needed, {free} free")
             else:
-                rc, out, err = run(["apt-get", *apt_opts(), *NEXT_NO_LOCK, "-y", "-d", *upgrade_args()],
+                rc, out, err = run(["apt-get", *apt_opts(), *net_opts(), *NEXT_NO_LOCK, "-y", "-d", *upgrade_args()],
                                    timeout=None)
                 if rc != 0:
                     log(f"raye-update: Raye {NEXT} did not download whole: {(out + err)[-300:]}")
@@ -1929,6 +1948,141 @@ def start_prepare_next():
 def apt_opts():
     """apt's options for Raye Update's runs: the Store's apps held back."""
     return [*APT_OPTS, *_HELD]
+
+
+# the last answers: when, the apt options they gave, whether any server spoke
+_QUIET = [None, [], True]
+
+
+def _speaks(address, tls, host, path, wait, said):
+    """Ask one address for the head of a page and put in `said` what came:
+    True a word, False silence, None a refusal.
+    Nothing of the answer is used, so the certificate is not looked at: apt
+    checks it, and the signatures, when it downloads."""
+    import socket
+    import ssl
+    try:
+        with socket.create_connection(address, timeout=wait) as plain:
+            if tls:
+                context = ssl.create_default_context()
+                context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+                line = context.wrap_socket(plain, server_hostname=host)
+            else:
+                line = plain
+            with line:
+                line.sendall(f"HEAD {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: raye-update\r\n"
+                             "Connection: close\r\n\r\n".encode("ascii", "replace"))
+                line.recv(1)
+        said.append(True)
+    except TimeoutError:
+        said.append(False)
+    except (OSError, ValueError):
+        said.append(None)           # refused or cut: apt sees that at once too
+
+
+def _ask(uri, wait, spoke, silent):
+    """Add `uri` to `spoke` when its server says a word, to `silent` when it
+    lets the time pass; to neither when it refuses or has no address."""
+    import socket
+    import urllib.parse
+    parts = urllib.parse.urlsplit(uri)
+    tls = parts.scheme == "https"
+    try:
+        found = socket.getaddrinfo(parts.hostname, parts.port or (443 if tls else 80),
+                                   type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return                      # no such name: apt sees that at once too
+    # both kinds of address: on a line whose IPv6 leads nowhere all the
+    # first ones can be IPv6, and apt would still get there over IPv4
+    kinds = {}
+    for f in found:
+        kinds.setdefault(f[0], {})[f[4][:2]] = None
+    addresses, said = [a for row in itertools.zip_longest(*kinds.values()) for a in row if a], []
+    del addresses[ASKED_ADDRESSES:]
+    end = time.monotonic() + wait
+    for address in addresses:
+        threading.Thread(target=_speaks, daemon=True,
+                         args=(address, tls, parts.hostname, parts.path or "/", wait, said)).start()
+    while time.monotonic() < end and not any(said) and len(said) < len(addresses):
+        time.sleep(0.02)
+    if any(said):
+        spoke.add(uri)
+    elif len(said) < len(addresses) or False in said:
+        silent.add(uri)
+
+
+def ask_servers(uris, wait):
+    """(those that answered, the silent ones) of `uris` within `wait` seconds.
+    One that refuses, or has no address, is neither: apt leaves it by itself."""
+    spoke, silent = set(), set()
+    asked = [threading.Thread(target=_ask, args=(u, wait, spoke, silent), daemon=True) for u in uris]
+    for t in asked:
+        t.start()
+    end = time.monotonic() + wait + 2
+    for t in asked:
+        t.join(max(0, end - time.monotonic()))
+    return set(spoke), set(silent)
+
+
+def mirror_lists():
+    """The first servers of each mirror list: [[uri, ...], ...]."""
+    lists = []
+    for name in MIRROR_FILES:
+        try:
+            with open(os.path.join(MIRROR_LISTS, name)) as f:
+                words = [line.split() for line in f if line.strip() and not line.startswith("#")]
+        except (OSError, ValueError):
+            continue
+        uris = [w[0] for w in words if re.fullmatch(r"https?://[A-Za-z0-9.-]+(?::\d+)?/\S*", w[0])]
+        if uris:
+            lists.append(uris[:ASKED_PER_LIST])
+    return lists
+
+
+def behind_a_proxy():
+    """True when apt goes through a proxy: asking a server straight says
+    nothing about it then."""
+    if any(os.environ.get(n) for n in ("http_proxy", "https_proxy", "all_proxy",
+                                       "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")):
+        return True
+    _rc, out, _ = run(["apt-config", "dump"], timeout=60)
+    return bool(re.search(r'^Acquire::\S*Proxy\S* "(?!DIRECT")[^"]+";$', out or "", re.M))
+
+
+def _ask_servers():
+    """(apt options that pass the silent servers over, whether any spoke)."""
+    import urllib.parse
+    lists = mirror_lists()
+    if not lists or behind_a_proxy():
+        return [], True
+    every = sorted({u for uris in lists for u in uris})
+    spoke, silent = ask_servers(every, ANSWER_WAIT)
+    alone = sorted({u for uris in lists if spoke.isdisjoint(uris) for u in uris if u in silent})
+    if alone:
+        # nothing else to take the files from: a slow one gets more time
+        late, still = ask_servers(alone, ANSWER_WAIT_ALONE)
+        spoke, silent = spoke | late, (silent - set(alone)) | still
+    hosts = sorted({(p.scheme, p.hostname) for p in map(urllib.parse.urlsplit, silent)})
+    if hosts:
+        log("raye-update: no answer from " + ", ".join(h for _, h in hosts) + ", apt passes over it")
+    opts = [o for scheme, host in hosts for o in ("-o", f"Acquire::{scheme}::Proxy::{host}={NOBODY}")]
+    # apt tries a refusal again, a little later each time and at each file
+    return opts + (NO_PAUSE if opts else []), bool(spoke)
+
+
+def net_opts(fresh=False):
+    """apt's options for a run that asks the network: a server that says
+    nothing is passed over. The answers serve for ANSWER_KEPT seconds."""
+    if not ASK_SERVERS:
+        return []
+    if fresh or _QUIET[0] is None or clock() - _QUIET[0] > ANSWER_KEPT:
+        try:
+            opts, spoke = _ask_servers()
+        except Exception as e:      # noqa: BLE001 - never in the way of an update
+            log(f"raye-update: the servers could not be asked: {e}")
+            opts, spoke = [], True
+        _QUIET[:] = [clock(), opts, spoke]
+    return list(_QUIET[1])
 
 
 def drop_store_apps(state):
@@ -2623,7 +2777,7 @@ def update_lists(on_percent=None, timeout=3600):
     if os.path.exists(UBUNTU_MIRRORS):
         # an impossible server address, Ubuntu's parts in Raye's own source
         run([UBUNTU_MIRRORS, "--repair"], timeout=60)
-    cmd = ["apt-get", "update", *apt_opts()]
+    cmd = ["apt-get", "update", *apt_opts(), *net_opts()]
     _VERB.clear()
     if on_percent is None:
         return run(cmd, timeout=timeout)
@@ -3185,7 +3339,7 @@ def download(state, gaming=None, asked=False, timeout=None):
     swap = obsolete_plan({p["name"].split(":", 1)[0] for p in state.pending})
     if swap:
         # what replaces the old packages, ready for the offline install
-        run(["apt-get", *apt_opts(), "-y", "-d", "install", *swap])
+        run(["apt-get", *apt_opts(), *net_opts(), "-y", "-d", "install", *swap])
     if state.firmware and not download_firmware(state.firmware):
         # the packages are ready; the firmware is tried again at the next check
         log("raye-update: a firmware update could not be downloaded")
@@ -3213,7 +3367,7 @@ def _fetch(state, total, timeout):
             last[0], last[1] = percent, now
             save_run(state)
     try:
-        cmd = ["apt-get", *apt_opts(), "-y", "-d", *upgrade_args()]
+        cmd = ["apt-get", *apt_opts(), *net_opts(), "-y", "-d", *upgrade_args()]
         # a time limit only for a look right before a restart
         return run_with_status(cmd, on_status, timeout=timeout) if timeout else \
             run_with_status(cmd, on_status)
@@ -3744,6 +3898,14 @@ def drop_damaged(plan):
     return dropped
 
 
+def marked_auto(names):
+    """Those of `names` apt installed for another package. apt-mark leaves
+    the PC's own architecture out of what it prints, dpkg may name it."""
+    own = ":" + NATIVE_ARCH
+    have = {n.removesuffix(own) for n in run(["apt-mark", "showauto", *names], timeout=120)[1].split()}
+    return [n for n in names if n.removesuffix(own) in have]
+
+
 def reinstall_cut(opts=(), held=()):
     """Install the packages dpkg was cut short on again. apt's -f install
     only asks dpkg to configure them, which it refuses for ever. Returns
@@ -3761,7 +3923,7 @@ def reinstall_cut(opts=(), held=()):
     drop_damaged(sim)
     log(f"raye-update: cut short while unpacking, installed again: {', '.join(names)}")
     # naming a package marks it as chosen by the person
-    auto = [n for n in run(["apt-mark", "showauto", *names], timeout=120)[1].split() if n in names]
+    auto = marked_auto(names)
     rc, out, err = run([*DISK_FAIR, *cmd], timeout=None)
     if auto:
         run(["apt-mark", "auto", *auto], timeout=120)
@@ -3774,8 +3936,9 @@ def reinstall_cut(opts=(), held=()):
 def _fix_install():
     """apt's -f install: (what it said, True when a file could not be
     downloaded). Only a download is tried again, after a wait."""
-    for wait in (*REPAIR_WAITS, None):
-        rc, out, err = run([*DISK_FAIR, "apt-get", *apt_opts(), *REPAIR_NET,
+    for turn, wait in enumerate((*REPAIR_WAITS, None)):
+        # a server may have gone quiet, or come back, since the last try
+        rc, out, err = run([*DISK_FAIR, "apt-get", *apt_opts(), *REPAIR_NET, *net_opts(fresh=turn > 0),
                             "-y", "-f", "install"], timeout=None)
         text = (out or "") + (err or "")
         if rc == 0:
@@ -3814,7 +3977,7 @@ def heal(state):
             return _busy_now(state, phase)
         log(f"raye-update: dpkg --configure -a: {(out + err)[-400:]}")
     said = (out or "") + (err or "")
-    last = reinstall_cut(REPAIR_NET)
+    last = reinstall_cut([*REPAIR_NET, *net_opts()])
     not_fetched = bool(_NOT_FETCHED.search(last))
     said += last
     plan, sim = _left_to_fix()
@@ -3832,7 +3995,7 @@ def heal(state):
         if cut_packages():
             # apt installs a cut package again only once the others have
             # what they depend on
-            again = reinstall_cut(REPAIR_NET)
+            again = reinstall_cut([*REPAIR_NET, *net_opts()])
             said += again
             if _NOT_FETCHED.search(again):
                 last, not_fetched = again, True
@@ -3872,7 +4035,7 @@ def update_myself_first(state, argv=None, execve=None):
             not any(p["name"].split(":", 1)[0] == "raye-update" for p in state.pending):
         return False
     log("raye-update: a newer Raye Update installs first")
-    rc, out, err = run([*DISK_FAIR, "apt-get", *apt_opts(), "-y", "install", "--only-upgrade",
+    rc, out, err = run([*DISK_FAIR, "apt-get", *apt_opts(), *net_opts(), "-y", "install", "--only-upgrade",
                         "raye-update"], timeout=None)
     if rc != 0:
         log(f"raye-update: it could not install first, this one carries on: {(out + err)[-400:]}")
@@ -3920,7 +4083,7 @@ def _install_myself_alone(candidate):
         return str(e)
     try:
         # apt-get download writes where it is started
-        rc, out, err = run(["env", "-C", RESCUE_DIR, "apt-get", *apt_opts(), *REPAIR_NET,
+        rc, out, err = run(["env", "-C", RESCUE_DIR, "apt-get", *apt_opts(), *REPAIR_NET, *net_opts(),
                             "download", f"raye-update={candidate}"], timeout=None)
         files = glob.glob(os.path.join(RESCUE_DIR, "raye-update_*.deb"))
         if rc != 0 or len(files) != 1:
@@ -3934,7 +4097,15 @@ def _install_myself_alone(candidate):
         shutil.rmtree(RESCUE_DIR, ignore_errors=True)
 
 
-def rescue_myself(argv=None, execve=None):
+def put_check_asked():
+    """Mark that a person pressed "Check for updates" (take_check_asked)."""
+    with contextlib.suppress(OSError):
+        os.makedirs(os.path.dirname(CHECK_ASKED), exist_ok=True)
+        with open(CHECK_ASKED, "w") as f:
+            f.write(f"{time.time():.0f}\n")
+
+
+def rescue_myself(argv=None, execve=None, asked=False):
     """A repair that cannot finish (a package whose script fails each time)
     must not keep back the Raye Update that knows how to fix it: a newer one
     installs, even if dpkg fails on that other package, and the run starts
@@ -3946,7 +4117,7 @@ def rescue_myself(argv=None, execve=None):
     if not installed or not candidate or not version_newer(candidate, installed):
         return False
     log(f"raye-update: the repair failed, Raye Update {candidate} installs first")
-    rc, out, err = run([*DISK_FAIR, "apt-get", *apt_opts(), "-y", "install", "--only-upgrade",
+    rc, out, err = run([*DISK_FAIR, "apt-get", *apt_opts(), *net_opts(), "-y", "install", "--only-upgrade",
                         "raye-update"], timeout=None)
     if _policy_versions("raye-update")[0] != candidate:
         err = _install_myself_alone(candidate)
@@ -3954,6 +4125,8 @@ def rescue_myself(argv=None, execve=None):
     if _policy_versions("raye-update")[0] != candidate:
         log(f"raye-update: Raye Update {candidate} could not install: {((out or '') + (err or ''))[-400:]}")
         return False
+    if asked:
+        put_check_asked()           # the new program answers the press
     argv = sys.argv if argv is None else argv
     (execve or os.execve)(SELF, [SELF, *argv[1:]], {**os.environ, "RAYE_UPDATE_AGAIN": "1"})
     return True
@@ -3986,6 +4159,50 @@ def install_live(state, asked=False, gaming=None, now=None):
     with pins_file(state.pending, offline) as pins:
         # the install reads the very file its simulation read
         return _install_live(state, pins, offline, now)
+
+
+def broken_packages():
+    """The installed packages dpkg could not finish, with their version."""
+    _rc, out, _ = run(["dpkg-query", "-W", "-f=${binary:Package} ${db:Status-Abbrev}\n"], timeout=120)
+    rows = [line.partition(" ")[::2] for line in (out or "").splitlines()]
+    return sorted(name for name, status in rows if status[1:2] in ("U", "F", "H") or status[2:3] == "R")
+
+
+def take_newer_broken(state):
+    """A repair that failed on a package's own script tried the version that
+    is on the disk. When the lists name a newer one of that package, it is
+    the repair: installed alone, then the rest is finished. True when dpkg is
+    whole again. Other updates wait: nothing installs over a broken dpkg."""
+    if (state.error or {}).get("code") != "repair-failed":
+        return False
+    newer = []
+    for name in broken_packages():
+        installed, candidate = _policy_versions(name)
+        if installed and candidate and version_newer(candidate, installed):
+            newer.append(name)
+    if not newer:
+        return False
+    cmd = ["apt-get", *apt_opts(), *REPAIR_NET, *net_opts(), "-y", "-f", "install", "--only-upgrade", *newer]
+    rc, sim, err = run([cmd[0], "-s", *cmd[1:]], timeout=600)
+    hit = ", ".join(_REMV.findall(sim or ""))
+    if rc != 0 or hit:
+        log(f"raye-update: the newer {', '.join(newer)} cannot be installed: "
+            f"{'it would remove ' + hit if hit else ((sim or '') + (err or ''))[-400:]}")
+        return False
+    log(f"raye-update: the repair failed, the newer {', '.join(newer)} installs")
+    # naming a package marks it as chosen by the person
+    auto = marked_auto(newer)
+    rc, out, err = run([*DISK_FAIR, *cmd], timeout=None)
+    if auto:
+        run(["apt-mark", "auto", *auto], timeout=120)
+    if rc != 0:
+        log(f"raye-update: it failed too: {((out or '') + (err or ''))[-400:]}")
+    if dpkg_needs_repair():
+        return False
+    log("raye-update: the interrupted update is repaired")
+    state.phase, state.error = "idle", None
+    save_run(state)
+    return True
 
 
 # A check this recent is the one that started the install: not read again.
@@ -4959,6 +5176,28 @@ def run_auto(state, command, now):
     return rc
 
 
+def make_whole(state, asked=False):
+    """Repair what an earlier update left, with everything a run has: this
+    repair, a newer Raye Update, a newer version of the package that fails.
+    False with the state saying why; the page says "Repairing" until then."""
+    if heal(state):
+        return True
+    if SELF_FIRST:
+        state.phase = "repairing"
+        save_run(state)
+        try:
+            rescue_myself(asked=asked)
+            if take_newer_broken(state):
+                return True
+        finally:
+            if state.error:
+                state.phase = "error"
+                save_run(state)
+        return False
+    save_run(state)
+    return False
+
+
 def _run_auto(state, command, now):
     if state.phase == "installing" and state.armed:
         if offline_owner() == "raye":
@@ -4991,15 +5230,18 @@ def _run_auto(state, command, now):
         return 0
     if state.pausedUntil:
         resume(state)               # the pause is over
-    if HEAL and not heal(state):
-        save_run(state)
-        if SELF_FIRST:
-            rescue_myself()
-        return 1
+    asked = take_check_asked()
+    for left in reversed(range(ASKED_TRIES)):
+        if not HEAL or make_whole(state, asked):
+            break
+        if not left or not take_check_asked():
+            return 1
+        asked = True                # pressed while the failed try was ending
+    asked = take_check_asked() or asked
     if take_next(state):
-        state = check(state, now, asked=take_check_asked(), refresh=False)
+        state = check(state, now, asked=asked, refresh=False)
     else:
-        state = check(state, now, asked=take_check_asked())
+        state = check(state, now, asked=asked)
     if SELF_FIRST and state.phase in ("idle", "ready"):
         update_myself_first(state)
     if command == "auto" and state.phase in ("idle", "ready") and (state.pending or state.firmware):
@@ -5321,12 +5563,7 @@ def main(argv):
         # takes, a polkit prompt behind systemctl gives up after 25 s. A
         # check already running is joined (systemd merges the start); the
         # mark makes the run a person's (check(asked=True))
-        try:
-            os.makedirs(os.path.dirname(CHECK_ASKED), exist_ok=True)
-            with open(CHECK_ASKED, "w") as f:
-                f.write(f"{time.time():.0f}\n")
-        except OSError:
-            pass
+        put_check_asked()
         run(["systemctl", "start", "--no-block", "raye-update.service"], timeout=60)
         return 0
     if command == "kernel-switch":

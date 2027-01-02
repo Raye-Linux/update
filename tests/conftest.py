@@ -22,6 +22,9 @@ def quiet_check(monkeypatch, tmp_path):
     monkeypatch.setattr(ru, "HEAL", False)
     monkeypatch.setattr(ru, "SELF_FIRST", False)
     monkeypatch.setattr(ru, "JUMP", False)
+    # no server is asked whether it answers: on in tests/test_quiet_servers.py only
+    monkeypatch.setattr(ru, "ASK_SERVERS", False)
+    monkeypatch.setattr(ru, "_QUIET", [None, [], True])
     # never the console of the machine running the tests
     monkeypatch.setattr(ru, "TEXT_TTY", os.devnull)
     # never a timer, a restart flag or a report on the machine running the

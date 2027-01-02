@@ -1,3 +1,14 @@
+raye-update (3.1.1.6) resolute; urgency=medium
+
+  * An update server that takes the connection and then says nothing is passed
+    over. Each file used to wait for it about a minute.
+  * When a package cannot be repaired and a newer version of it is out, the
+    newer version is installed.
+  * "Try again" pressed while a failed repair is still ending starts a new
+    try.
+
+ -- techoraye <techoraye@users.noreply.github.com>  Sat, 02 Jan 2027 14:30:00 +0000
+
 raye-update (3.1.1.5) resolute; urgency=medium
 
   * An interrupted update whose download was damaged on the disk is repaired:
