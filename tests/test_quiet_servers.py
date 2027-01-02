@@ -232,3 +232,9 @@ def test_ipv6_that_leads_nowhere_does_not_hide_ipv4(monkeypatch):
     uri = "http://two.example/"
     assert ru.ask_servers([uri], 1) == ({uri}, set())
     assert len(tried) <= ru.ASKED_ADDRESSES
+
+
+def test_a_server_that_hangs_up_without_a_word_did_not_answer(listen):
+    """A filter on the way reads the question and closes the line."""
+    port = listen(lambda c: (c.recv(4096), c.close()))
+    assert ru.ask_servers([f"http://127.0.0.1:{port}/"], 2) == (set(), set())

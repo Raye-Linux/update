@@ -1972,8 +1972,7 @@ def _speaks(address, tls, host, path, wait, said):
             with line:
                 line.sendall(f"HEAD {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: raye-update\r\n"
                              "Connection: close\r\n\r\n".encode("ascii", "replace"))
-                line.recv(1)
-        said.append(True)
+                said.append(True if line.recv(1) else None)     # None: hung up
     except TimeoutError:
         said.append(False)
     except (OSError, ValueError):
